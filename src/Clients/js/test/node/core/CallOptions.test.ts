@@ -1,7 +1,96 @@
+import { AsyncResource } from 'async_hooks';
 import { expect } from 'chai';
+import { Observer } from 'rxjs';
 
-import { TimeSpan } from '../../../src/std';
+import {
+    Address,
+    CallbackStoreImpl,
+    ChannelManager,
+    ConfigStore,
+    ContractStore,
+    IRpcChannel,
+    IRpcChannelFactory,
+    RpcCallContext,
+    RpcMessage,
+    Socket,
+    Timeout,
+    TimeSpan,
+} from '../../../src/std';
 import { IpcCallOptions } from '../../../src/node';
+import { NodeAddressBuilder } from '../../../src/node/NodeAddressBuilder';
+import { MockServiceProvider } from '../../infrastructure';
+
+class MockService {
+    DoWork(): Promise<void> {
+        throw void 0;
+    }
+}
+
+class MockAddress extends Address {
+    get key() {
+        return 'mock:call-options';
+    }
+    async connect(): Promise<Socket> {
+        throw new Error('Should not be called in unit tests');
+    }
+}
+
+const callbackEndpoint = 'ICallOptionsCallback';
+
+class RecordingChannel implements IRpcChannel {
+    public readonly timeouts = new Array<TimeSpan>();
+    // Like a socket, it delivers incoming calls in the async context the connection was opened in.
+    public readonly deliver: (methodName: string) => Promise<RpcMessage.Response>;
+
+    constructor(observer: Observer<RpcCallContext.Incomming>) {
+        this.deliver = AsyncResource.bind(
+            (methodName: string) =>
+                new Promise<RpcMessage.Response>(resolve => {
+                    const request = new RpcMessage.Request(0, callbackEndpoint, methodName, []);
+                    request.Id = 'server-request-1';
+                    observer.next(new RpcCallContext.Incomming(request, async response => resolve(response)));
+                }),
+        );
+    }
+
+    get isDisposed() {
+        return false;
+    }
+    async disposeAsync(): Promise<void> {}
+    async call(request: RpcMessage.Request, timeout: TimeSpan): Promise<RpcMessage.Response> {
+        this.timeouts.push(timeout);
+        return new RpcMessage.Response(request.Id, JSON.stringify(null), null);
+    }
+}
+
+class RecordingChannelFactory implements IRpcChannelFactory {
+    public channel: RecordingChannel | undefined;
+
+    create(...args: Parameters<IRpcChannelFactory['create']>): IRpcChannel {
+        return (this.channel = new RecordingChannel(args[4]));
+    }
+}
+
+function arrangeCallbacks(callback: object) {
+    const address = new MockAddress();
+    const callbackStore = new CallbackStoreImpl();
+    callbackStore.set(callbackEndpoint, address, callback);
+
+    const sp = new MockServiceProvider<NodeAddressBuilder>({
+        implementation: {
+            configStore: new ConfigStore<NodeAddressBuilder>(
+                new MockServiceProvider<NodeAddressBuilder>({
+                    implementation: { contractStore: new ContractStore() },
+                }),
+            ),
+            contractStore: new ContractStore(),
+            callbackStore,
+        },
+    });
+
+    const factory = new RecordingChannelFactory();
+    return { channelManager: new ChannelManager(sp, address, factory), factory };
+}
 
 describe('ambient call options', () => {
     it('are empty outside any scope', () => {
@@ -50,5 +139,24 @@ describe('ambient call options', () => {
         ).to.throw('boom');
 
         expect(IpcCallOptions.current()).to.deep.equal({});
+    });
+
+    it('reach neither a callback nor the calls it makes, when the connection was opened inside a scope', async () => {
+        const timeout = TimeSpan.fromSeconds(7);
+        let seen: IpcCallOptions | undefined;
+        const { channelManager, factory } = arrangeCallbacks({
+            Probe: async () => {
+                seen = IpcCallOptions.current();
+                await channelManager.invokeMethod(MockService, 'DoWork', []);
+                return 'done';
+            },
+        });
+
+        await IpcCallOptions.run({ requestTimeout: timeout }, () => channelManager.invokeMethod(MockService, 'DoWork', []));
+        const response = await factory.channel!.deliver('Probe');
+
+        expect(response.Error).to.equal(null);
+        expect(seen).to.deep.equal({});
+        expect(factory.channel!.timeouts).to.deep.equal([timeout, Timeout.infiniteTimeSpan]);
     });
 });

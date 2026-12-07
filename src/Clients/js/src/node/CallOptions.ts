@@ -1,9 +1,4 @@
-import { AsyncLocalStorage } from 'async_hooks';
-import { AmbientCallOptions } from '../std';
-
-const storage = new AsyncLocalStorage<IpcCallOptions>();
-
-AmbientCallOptions.install(() => storage.getStore());
+import { AmbientCallOptions, TraceContextRuntime } from '../std';
 
 /**
  * Options applied to every IPC call on the current asynchronous flow. An explicit `Message`
@@ -31,6 +26,6 @@ export module IpcCallOptions {
      * leaks the options into the caller as soon as the scope spans an `await`.
      */
     export function run<T>(options: IpcCallOptions, callback: () => T): T {
-        return storage.run(options, callback);
+        return TraceContextRuntime.callOptions.run(options, callback);
     }
 }

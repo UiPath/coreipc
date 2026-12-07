@@ -1,3 +1,4 @@
+import type { AmbientCallOptions } from '../Proxies/AmbientCallOptions';
 import type { TraceContext } from './TraceContext';
 import { RequestHeaders, TraceHeaders } from './TraceHeaders';
 
@@ -39,12 +40,14 @@ export class SynchronousSlot<T> implements AmbientSlot<T> {
 export class TraceContextRuntime {
     public static overrides: AmbientSlot<TraceContext> = new SynchronousSlot<TraceContext>();
     public static incoming: AmbientSlot<TraceContext> = new SynchronousSlot<TraceContext>();
+    public static callOptions: AmbientSlot<AmbientCallOptions.Options> = new SynchronousSlot<AmbientCallOptions.Options>();
     public static bridge: TracingBridge | undefined;
 
     /** Called once, when a platform entry point loads, before any scope can be open. */
     public static install(createSlot: <T>() => AmbientSlot<T>, bridge?: TracingBridge): void {
         TraceContextRuntime.overrides = createSlot<TraceContext>();
         TraceContextRuntime.incoming = createSlot<TraceContext>();
+        TraceContextRuntime.callOptions = createSlot<AmbientCallOptions.Options>();
         TraceContextRuntime.bridge = bridge;
     }
 
@@ -61,10 +64,12 @@ export class TraceContextRuntime {
 
     public static runIncoming<R>(received: TraceContext | undefined, callback: () => R): R {
         // The handler may run in the async context captured when the connection was opened,
-        // so an override, incoming value or tracing context active back then must not leak into it.
+        // so an override, call options, incoming value or tracing context active back then must not leak into it.
         return TraceContextRuntime.overrides.run(undefined, () =>
-            TraceContextRuntime.incoming.run(received, () =>
-                TraceContextRuntime.bridge ? TraceContextRuntime.bridge.runWithRemoteParent(received, callback) : callback(),
+            TraceContextRuntime.callOptions.run(undefined, () =>
+                TraceContextRuntime.incoming.run(received, () =>
+                    TraceContextRuntime.bridge ? TraceContextRuntime.bridge.runWithRemoteParent(received, callback) : callback(),
+                ),
             ),
         );
     }

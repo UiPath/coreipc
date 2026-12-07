@@ -7,6 +7,14 @@ namespace UiPath.Ipc.Tests;
 public interface ISlowProbe
 {
     Task<string> Slow();
+    Task<TimeSpan> AskTheCallback(bool upload);
+}
+
+public interface ISlowProbeCallback
+{
+    Task<TimeSpan> AmbientRequestTimeout();
+    // An upload handler runs on the receive loop, not on the thread pool like any other callback.
+    Task<TimeSpan> AmbientRequestTimeoutDuringUpload(Stream stream);
 }
 
 public sealed class SlowProbe : ISlowProbe
@@ -16,6 +24,19 @@ public sealed class SlowProbe : ISlowProbe
         await Task.Delay(TimeSpan.FromSeconds(30));
         return "done";
     }
+
+    public Task<TimeSpan> AskTheCallback(bool upload)
+    {
+        var callback = IpcContext.Current!.GetCallback<ISlowProbeCallback>();
+        return upload ? callback.AmbientRequestTimeoutDuringUpload(new MemoryStream()) : callback.AmbientRequestTimeout();
+    }
+}
+
+public sealed class SlowProbeCallback : ISlowProbeCallback
+{
+    public Task<TimeSpan> AmbientRequestTimeout() => Task.FromResult(IpcCallOptions.Current.RequestTimeout);
+
+    public Task<TimeSpan> AmbientRequestTimeoutDuringUpload(Stream stream) => AmbientRequestTimeout();
 }
 
 public sealed class IpcCallOptionsTests
@@ -79,6 +100,21 @@ public sealed class IpcCallOptionsTests
         finished.ShouldNotBe(call, "the call must still be in flight, i.e. unbounded");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACallback_DoesNotSeeTheOptionsOfTheScopeThatOpenedTheConnection(bool upload)
+    {
+        await using var pair = await Pair.Create();
+
+        using (IpcCallOptions.Push(new() { RequestTimeout = TimeSpan.FromSeconds(7) }))
+        {
+            (await pair.Proxy.AskTheCallback(upload)).ShouldBe(TimeSpan.Zero);
+        }
+
+        (await pair.Proxy.AskTheCallback(upload)).ShouldBe(TimeSpan.Zero);
+    }
+
     private sealed class Pair : IAsyncDisposable
     {
         private readonly IpcServer _server;
@@ -107,6 +143,7 @@ public sealed class IpcCallOptionsTests
             var client = new IpcClient
             {
                 Transport = new NamedPipeClientTransport { PipeName = pipeName },
+                Callbacks = new() { { typeof(ISlowProbeCallback), new SlowProbeCallback() } },
             };
             var proxy = client.GetProxy<ISlowProbe>();
 
