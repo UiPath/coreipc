@@ -56,8 +56,8 @@ internal abstract class ServiceClient : IDisposable
             TimeSpan clientTimeout = Config.RequestTimeout.OrInfinite();
             // Ambient options sit between the client default and an explicit Message argument,
             // which SerializeArguments below still lets win.
-            if (IpcCallOptions.Current is { RequestTimeout: var ambientTimeout } &&
-                ambientTimeout != TimeSpan.Zero)
+            var ambientTimeout = IpcCallOptions.Current.RequestTimeout;
+            if (ambientTimeout != TimeSpan.Zero)
             {
                 messageTimeout = ambientTimeout;
                 clientTimeout = ambientTimeout;

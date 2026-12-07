@@ -9,7 +9,7 @@ from abc import ABC, abstractmethod
 
 import pytest
 
-from uipath_ipc import IpcClient, Message, call_options, ipc_cancellable
+from uipath_ipc import IpcCallOptions, IpcClient, Message, ipc_cancellable
 from uipath_ipc.transport.base import ClientTransport
 from uipath_ipc.wire import CancellationRequest, MessageType, Response
 
@@ -217,7 +217,7 @@ async def test_ambient_call_options_ride_the_wire_on_a_poco_contract() -> None:
     t = _FakeTransport()
     async with IpcClient(t) as client:
         svc = client.get_proxy(IComputingService)
-        with call_options(request_timeout=12.5):
+        with IpcCallOptions.push(IpcCallOptions(request_timeout=12.5)):
             task = asyncio.create_task(svc.AddFloats(1.0, 2.0))
             await _await_first_frame(t)
 
@@ -233,7 +233,7 @@ async def test_an_explicit_message_still_beats_the_ambient() -> None:
     t = _FakeTransport()
     async with IpcClient(t) as client:
         svc = client.get_proxy(IMessageService)
-        with call_options(request_timeout=12.5):
+        with IpcCallOptions.push(IpcCallOptions(request_timeout=12.5)):
             task = asyncio.create_task(svc.Ping(Message(request_timeout=3.0)))
             await _await_first_frame(t)
 

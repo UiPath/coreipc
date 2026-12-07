@@ -21,31 +21,31 @@ public sealed class SlowProbe : ISlowProbe
 public sealed class IpcCallOptionsTests
 {
     [Fact]
-    public void Current_IsNull_OutsideAnyScope()
-        => IpcCallOptions.Current.ShouldBeNull();
+    public void Current_IsEmpty_OutsideAnyScope()
+        => IpcCallOptions.Current.ShouldBe(new IpcCallOptions());
 
     [Fact]
-    public void With_SetsAndRestores_AndNests()
+    public void Push_SetsAndRestores_AndNests()
     {
-        IpcCallOptions.Current.ShouldBeNull();
-        using (IpcCallOptions.With(TimeSpan.FromSeconds(7)))
+        IpcCallOptions.Current.ShouldBe(new IpcCallOptions());
+        using (IpcCallOptions.Push(new() { RequestTimeout = TimeSpan.FromSeconds(7) }))
         {
-            IpcCallOptions.Current!.RequestTimeout.ShouldBe(TimeSpan.FromSeconds(7));
-            using (IpcCallOptions.With(TimeSpan.FromSeconds(3)))
+            IpcCallOptions.Current.RequestTimeout.ShouldBe(TimeSpan.FromSeconds(7));
+            using (IpcCallOptions.Push(IpcCallOptions.Current with { RequestTimeout = TimeSpan.FromSeconds(3) }))
             {
-                IpcCallOptions.Current!.RequestTimeout.ShouldBe(TimeSpan.FromSeconds(3));
+                IpcCallOptions.Current.RequestTimeout.ShouldBe(TimeSpan.FromSeconds(3));
             }
-            IpcCallOptions.Current!.RequestTimeout.ShouldBe(TimeSpan.FromSeconds(7));
+            IpcCallOptions.Current.RequestTimeout.ShouldBe(TimeSpan.FromSeconds(7));
         }
-        IpcCallOptions.Current.ShouldBeNull();
+        IpcCallOptions.Current.ShouldBe(new IpcCallOptions());
     }
 
     [Fact]
-    public void With_RestoresOnThrow()
+    public void Push_RestoresOnThrow()
     {
         try
         {
-            using (IpcCallOptions.With(TimeSpan.FromSeconds(5)))
+            using (IpcCallOptions.Push(new() { RequestTimeout = TimeSpan.FromSeconds(5) }))
             {
                 throw new InvalidOperationException("boom");
             }
@@ -54,7 +54,7 @@ public sealed class IpcCallOptionsTests
         {
         }
 
-        IpcCallOptions.Current.ShouldBeNull();
+        IpcCallOptions.Current.ShouldBe(new IpcCallOptions());
     }
 
     [Fact]
@@ -63,7 +63,7 @@ public sealed class IpcCallOptionsTests
         await using var pair = await Pair.Create();
 
         // The contract takes no Message, so before this the caller had no way to bound the call.
-        using (IpcCallOptions.With(TimeSpan.FromMilliseconds(200)))
+        using (IpcCallOptions.Push(new() { RequestTimeout = TimeSpan.FromMilliseconds(200) }))
         {
             await Should.ThrowAsync<TimeoutException>(() => pair.Proxy.Slow());
         }

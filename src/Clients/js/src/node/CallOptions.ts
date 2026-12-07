@@ -1,24 +1,36 @@
 import { AsyncLocalStorage } from 'async_hooks';
-import { AmbientCallOptions, CallOptions, TimeSpan } from '../std';
+import { AmbientCallOptions } from '../std';
 
-const storage = new AsyncLocalStorage<CallOptions>();
+const storage = new AsyncLocalStorage<IpcCallOptions>();
 
 AmbientCallOptions.install(() => storage.getStore());
 
 /**
- * Applies `options` to every IPC call made within `callback`, including asynchronous
- * continuations of it. Nests: an inner scope wins for its own duration.
- *
- * An explicit `Message` argument on a call still overrides this.
+ * Options applied to every IPC call on the current asynchronous flow. An explicit `Message`
+ * argument on a call still overrides them.
  *
  * Node only — it is not exported from the web entry point, which has no way to track the
  * current asynchronous flow.
  */
-export function callOptions<T>(options: CallOptions, callback: () => T): T {
-    return storage.run(options, callback);
-}
+export type IpcCallOptions = AmbientCallOptions.Options;
 
-/** Convenience for the common case of bounding calls by a deadline. */
-export function withRequestTimeout<T>(requestTimeout: TimeSpan, callback: () => T): T {
-    return callOptions({ requestTimeout }, callback);
+export module IpcCallOptions {
+    /**
+     * The options in force on this flow. Never `undefined`: outside any scope they are empty, so
+     * `{ ...IpcCallOptions.current(), requestTimeout }` changes only what it names.
+     */
+    export function current(): IpcCallOptions {
+        return AmbientCallOptions.current();
+    }
+
+    /**
+     * Makes `options` the current ones within `callback`, including asynchronous continuations
+     * of it. Nests: an inner scope wins for its own duration.
+     *
+     * There is deliberately no disposable (`using`) form: one built on `AsyncLocalStorage.enterWith`
+     * leaks the options into the caller as soon as the scope spans an `await`.
+     */
+    export function run<T>(options: IpcCallOptions, callback: () => T): T {
+        return storage.run(options, callback);
+    }
 }

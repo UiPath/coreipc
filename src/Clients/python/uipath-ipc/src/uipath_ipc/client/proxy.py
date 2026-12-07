@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 from ..errors import RemoteException
 from ..hooks import CallInfo
 from ..markers import is_ipc_cancellable
-from ..call_options import current_call_options
+from ..call_options import IpcCallOptions
 from ..message import INFINITE_REQUEST_TIMEOUT, Message
 from ..trace_context import TelemetryPropagationPolicy, outgoing_headers
 from ..wire import Request, Response, from_wire, to_wire
@@ -120,8 +120,8 @@ class _IpcProxy:
         client_timeout = self._client.request_timeout
         # Ambient options sit between the client default and an explicit Message argument,
         # which the arg scan below still lets win.
-        ambient = current_call_options()
-        if ambient is not None and ambient.request_timeout != 0:
+        ambient = IpcCallOptions.current()
+        if ambient.request_timeout != 0:
             wire_timeout = ambient.request_timeout
             client_timeout = ambient.request_timeout
         # Only forward a local cancel/timeout to the peer when the contract

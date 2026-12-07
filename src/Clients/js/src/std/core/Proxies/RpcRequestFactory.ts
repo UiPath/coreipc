@@ -56,7 +56,7 @@ export class RpcRequestFactory {
 
         const timeout =
             message?.RequestTimeout ??
-            AmbientCallOptions.current()?.requestTimeout ??
+            AmbientCallOptions.current().requestTimeout ??
             params.sp.configStore.getRequestTimeout(
                 params.address,
                 params.service,

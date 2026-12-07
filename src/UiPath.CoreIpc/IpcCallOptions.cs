@@ -6,25 +6,28 @@ namespace UiPath.Ipc;
 /// <summary>Ambient options for the IPC calls made on the current async flow, letting a POCO
 /// contract carry a per-call deadline without a <see cref="Message"/> parameter. The caller-side
 /// counterpart of <see cref="IpcContext"/>; an explicit <see cref="Message"/> argument still wins.</summary>
-public sealed class IpcCallOptions
+public sealed record IpcCallOptions
 {
     private static readonly AsyncLocal<IpcCallOptions?> CurrentOptions = new();
+    private static readonly IpcCallOptions None = new();
 
-    /// <summary>The options in force on the current async flow, or null if there are none.</summary>
-    public static IpcCallOptions? Current => CurrentOptions.Value;
+    /// <summary>The options in force on the current async flow. Never null: outside any scope it is
+    /// empty, so <c>Current with { ... }</c> changes only what it names.</summary>
+    public static IpcCallOptions Current => CurrentOptions.Value ?? None;
 
-    private IpcCallOptions(TimeSpan requestTimeout) => RequestTimeout = requestTimeout;
+    /// <summary>How long a call may take before the caller gives up. <see cref="TimeSpan.Zero"/>, the
+    /// default, sets no deadline: calls use the client's own timeout, even inside an outer scope.
+    /// Build on <c>Current with { ... }</c> to keep the outer deadline.</summary>
+    public TimeSpan RequestTimeout { get; init; }
 
-    /// <summary>How long a call may take before the caller gives up. <see cref="TimeSpan.Zero"/>
-    /// means "no override", matching <see cref="Message.RequestTimeout"/>.</summary>
-    public TimeSpan RequestTimeout { get; }
-
-    /// <summary>Applies <paramref name="requestTimeout"/> to every call on this async flow until the
-    /// returned scope is disposed, restoring the previous value so nested scopes compose.</summary>
-    public static IDisposable With(TimeSpan requestTimeout)
+    /// <summary>Makes <paramref name="options"/> the <see cref="Current"/> options until the returned
+    /// scope is disposed, then restores the previous ones, so nested scopes compose.</summary>
+    public static IDisposable Push(IpcCallOptions options)
     {
+        if (options is null) throw new ArgumentNullException(nameof(options));
+
         var previous = CurrentOptions.Value;
-        CurrentOptions.Value = new IpcCallOptions(requestTimeout);
+        CurrentOptions.Value = options;
         return new Scope(previous);
     }
 
