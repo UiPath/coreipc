@@ -31,11 +31,6 @@ steps:
       artifactName: 'NPM package'
       targetPath: '$(Pipeline.Workspace)/NPM package'
 
-- task: NodeTool@0
-  displayName: 'Use Node.js 20.20.2'
-  inputs:
-    versionSpec: '20.20.2'
-
 - task: ExtractFiles@1
   displayName: 'Extract Files'
   inputs:
@@ -44,38 +39,60 @@ steps:
     cleanDestinationFolder: true
 
 # ---------------------------------------------------------------------
-# Secondary target: GitHub Packages (best-effort, currently expected to fail)
+# GitHub Packages publishing happens in GitHub Actions (.github/workflows/cd-npm.yml),
+# with the job's own GITHUB_TOKEN. This stage only tells it what to publish.
 # ---------------------------------------------------------------------
-# Following the May 11–12, 2026 npm supply-chain incident (Mini Shai-Hulud
-# / TanStack), UiPath revoked classic GitHub PATs org-wide and is migrating
-# everyone to fine-grained PATs. Fine-grained PATs don't have the Packages
-# permission available at org level for UiPath — so the existing
-# `PublishNPM` service connection can no longer authenticate.
+# Why: from Azure Pipelines, GitHub Packages only accepts classic GitHub PATs,
+# which UiPath no longer allows. The `PublishNPM` service connection's PAT was
+# revoked by SAML enforcement after the Oct 2026 security incident (run 14340280,
+# 2026-11-19: 403 "Your token's access was revoked"). DevOps' guidance
+# (#devops, 2026-12-07) is to publish from GitHub Actions instead, the same way
+# PyPI already is (cd.yml). The `PublishNPM` service connection is no longer used.
 #
-# Per Liviu Bud's #dev announcement on 2026-05-25, a sanctioned pipeline-
-# auth replacement is being worked on but not yet available:
-#   https://uipath.enterprise.slack.com/archives/CMDRA3VFH/p1779699547818419
-#
-# We leave the GitHub Packages publish wired up with continueOnError so
-# (a) the run doesn't fail when the publish fails on policy, and
-# (b) the publish resumes automatically the moment the service connection
-#     is updated with whatever the platform team ships.
-#
-# Each Publish_NPM run will be marked "Succeeded with issues" until then.
-# Revert continueOnError when the publish path is healthy again.
+# The version comes from the CI build's own artifact, so GitHub publishes exactly
+# the version ADO built (e.g. 3.0.0-20261207-03). The commit comes from that build.
+# Needs the `github-dispatch` variable group (secret GITHUB_DISPATCH_TOKEN).
 # ---------------------------------------------------------------------
-- task: Npm@1
-  displayName: 'Publish to GitHub Packages — NodeJS (best-effort)'
-  continueOnError: true
-  inputs:
-    command: 'publish'
-    workingDir: '$(System.DefaultWorkingDirectory)/unzipped/dist/prepack/node'
-    publishEndpoint: PublishNPM
+- script: |
+    set -euo pipefail
+    dir="$(System.DefaultWorkingDirectory)/unzipped/dist/prepack"
+    VERSION=$(jq -r .version "$dir/node/package.json")
+    WEB_VERSION=$(jq -r .version "$dir/web/package.json")
+    if [ "$VERSION" != "$WEB_VERSION" ]; then
+      echo "##vso[task.logissue type=error]Node package is ${VERSION} but Web package is ${WEB_VERSION}."
+      exit 1
+    fi
 
-- task: Npm@1
-  displayName: 'Publish to GitHub Packages — Web (best-effort)'
-  continueOnError: true
-  inputs:
-    command: 'publish'
-    workingDir: '$(System.DefaultWorkingDirectory)/unzipped/dist/prepack/web'
-    publishEndpoint: PublishNPM
+    build=$(curl -sSf -H "Authorization: Bearer $SYSTEM_ACCESSTOKEN" \
+      "${SYSTEM_COLLECTIONURI}${SYSTEM_TEAMPROJECT}/_apis/build/builds/${SOURCE_BUILD_ID}?api-version=7.1")
+    SHA=$(printf '%s' "$build" | jq -r '.sourceVersion')
+    BRANCH=$(printf '%s' "$build" | jq -r '.sourceBranch')
+    echo "build ${SOURCE_BUILD_ID}: branch=${BRANCH} commit=${SHA} npm version=${VERSION}"
+    if ! printf '%s' "$SHA" | grep -Eq '^[0-9a-fA-F]{40}$'; then
+      echo "##vso[task.logissue type=error]No valid commit SHA for build ${SOURCE_BUILD_ID} (got '${SHA}')."
+      exit 1
+    fi
+
+    resp=$(mktemp)
+    code=$(curl -sS -o "$resp" -w '%{http_code}' -X POST \
+      -H "Accept: application/vnd.github+json" \
+      -H "Authorization: Bearer $GITHUB_DISPATCH_TOKEN" \
+      -H "X-GitHub-Api-Version: 2022-11-28" \
+      https://api.github.com/repos/UiPath/coreipc/dispatches \
+      -d"{\"event_type\":\"publish-npm\",\"client_payload\":{\"sha\":\"${SHA}\",\"version\":\"${VERSION}\"}}")
+    if [ "$code" != "204" ]; then
+      echo "GitHub replied HTTP ${code}: $(cat "$resp")"
+      echo "##vso[task.logissue type=error]repository_dispatch failed (HTTP ${code}). If it is 401/403, GITHUB_DISPATCH_TOKEN in the 'github-dispatch' variable group was revoked or lacks Contents: write on UiPath/coreipc."
+      exit 1
+    fi
+    echo "Dispatched publish-npm. Approve and follow the run at https://github.com/UiPath/coreipc/actions/workflows/cd-npm.yml"
+  displayName: 'Ask GitHub Actions to publish to GitHub Packages'
+  env:
+    SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+    SYSTEM_COLLECTIONURI: $(System.CollectionUri)
+    SYSTEM_TEAMPROJECT: $(System.TeamProject)
+    ${{ if in(parameters.reuseArtifactsFromBuildId, '0', '') }}:
+      SOURCE_BUILD_ID: $(Build.BuildId)
+    ${{ else }}:
+      SOURCE_BUILD_ID: ${{ parameters.reuseArtifactsFromBuildId }}
+    GITHUB_DISPATCH_TOKEN: $(GITHUB_DISPATCH_TOKEN)

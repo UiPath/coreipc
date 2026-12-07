@@ -1,0 +1,104 @@
+name: Publish @uipath/coreipc to GitHub Packages
+
+# Publishes the npm packages (@uipath/coreipc for Node, @uipath/coreipc-web) to
+# GitHub Packages with the job's own GITHUB_TOKEN — no PAT. From Azure Pipelines,
+# GitHub Packages only accepts classic PATs, which UiPath no longer allows.
+# ADO stays primary: its Publish_NPM stage POSTs a repository_dispatch (publish-npm)
+# with the CI build's commit SHA and the exact npm version that build produced, and
+# this rebuilds and publishes that commit at that version. Same pattern as cd.yml
+# (PyPI). There is no workflow_dispatch, so it can't fire by accident.
+# Prereqs: a protected `npm` environment (required reviewers). If the first run
+# gets a 403, a package admin adds UiPath/coreipc with the Write role under
+# Package settings → Manage Actions access, for both packages.
+
+on:
+  repository_dispatch:
+    types: [publish-npm]
+
+permissions:
+  contents: read
+
+# Never let two publish runs race for the same version.
+concurrency:
+  group: publish-npm-uipath-coreipc
+  cancel-in-progress: false
+
+env:
+  JS_DIR: src/Clients/js
+
+jobs:
+  publish:
+    name: Build and publish (Node + Web)
+    runs-on: uipath-ubuntu-latest
+    environment: npm          # protection (required reviewers) is set in the repo settings
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      # Untrusted input (client_payload) is read via env, never inlined into a
+      # run: script, and validated: the SHA as a 40-char hex commit, the version
+      # as plain semver (what `npm version` accepts).
+      - name: Validate dispatch payload
+        id: payload
+        env:
+          DISPATCH_SHA: ${{ github.event.client_payload.sha }}
+          DISPATCH_VERSION: ${{ github.event.client_payload.version }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$DISPATCH_SHA" | grep -Eq '^[0-9a-fA-F]{40}$'; then
+            echo "::error::client_payload.sha '$DISPATCH_SHA' is not a 40-char commit hash — refusing."; exit 1
+          fi
+          if ! printf '%s' "$DISPATCH_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::client_payload.version '$DISPATCH_VERSION' is not a semver version — refusing."; exit 1
+          fi
+          echo "sha=$DISPATCH_SHA" >> "$GITHUB_OUTPUT"
+          echo "version=$DISPATCH_VERSION" >> "$GITHUB_OUTPUT"
+          echo "Publishing @uipath/coreipc $DISPATCH_VERSION from $DISPATCH_SHA"
+
+      - name: Checkout exact commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: ${{ steps.payload.outputs.sha }}
+
+      # registry-url + scope write an .npmrc that sends @uipath/* to GitHub
+      # Packages with NODE_AUTH_TOKEN. The client has no @uipath dependencies,
+      # so `npm ci` still installs everything from registry.npmjs.org.
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: '20.20.2'   # same as azp-nodejs.yaml
+          registry-url: 'https://npm.pkg.github.com'
+          scope: '@uipath'
+
+      # Same steps as azp-nodejs.yaml, minus the tests (ADO CI already ran them on this commit).
+      - name: Build
+        working-directory: ${{ env.JS_DIR }}
+        env:
+          VERSION: ${{ steps.payload.outputs.version }}
+        run: |
+          set -euo pipefail
+          npm version "$VERSION" --allow-same-version --no-git-tag-version
+          npm ci
+          npm run build
+
+      - name: Check the built packages carry the dispatched version
+        working-directory: ${{ env.JS_DIR }}
+        env:
+          VERSION: ${{ steps.payload.outputs.version }}
+        run: |
+          set -euo pipefail
+          for p in node web; do
+            got=$(node -p "require('./dist/prepack/$p/package.json').version")
+            if [ "$got" != "$VERSION" ]; then
+              echo "::error::dist/prepack/$p has version '$got', expected '$VERSION' — refusing."; exit 1
+            fi
+          done
+
+      - name: Publish to GitHub Packages
+        working-directory: ${{ env.JS_DIR }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          npm publish ./dist/prepack/node
+          npm publish ./dist/prepack/web
