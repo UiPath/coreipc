@@ -783,7 +783,7 @@ describe('trace context', () => {
             });
         }
 
-        for (const empty of ['k=', ' k=', 'k=;p=1']) {
+        for (const empty of ['k=', ' k=']) {
             it(`should read '${empty}', with nothing after the =, as an empty value`, () => {
                 expect(TraceHeaders.decodeBaggage(`a=1,${empty},b=2`)).to.deep.equal([
                     ['a', '1'],

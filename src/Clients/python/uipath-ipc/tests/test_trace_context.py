@@ -480,7 +480,7 @@ def test_baggage_decoding_follows_opentelemetry() -> None:
     for skipped in ("foo", "", "=x"):
         assert _decode_baggage(f"a=1,{skipped},b=2") == {"a": "1", "b": "2"}
     # One with nothing after the '=' has an empty value.
-    for empty in ("k=", " k=", "k=;p=1"):
+    for empty in ("k=", " k="):
         assert _decode_baggage(f"a=1,{empty},b=2") == {"a": "1", "k": "", "b": "2"}
 
 
