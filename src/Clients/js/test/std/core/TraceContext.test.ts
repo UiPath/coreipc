@@ -766,10 +766,28 @@ describe('trace context', () => {
             ]);
         });
 
-        for (const skipped of ['foo', 'k=', ' k=', '=x', '']) {
-            it(`should skip '${skipped}', a member with no = or with it first or last, and read on`, () => {
+        it("should keep the parent's value of a key that .NET sends twice, the child's first", () => {
+            // As .NET sends a key set on a parent and a child (TraceContextTests.cs).
+            expect(TraceHeaders.decodeBaggage('shared = child, inherited = parent, shared = parent')).to.deep.equal([
+                ['shared', 'parent'],
+                ['inherited', 'parent'],
+            ]);
+        });
+
+        for (const skipped of ['foo', '=x', '']) {
+            it(`should skip '${skipped}', a member with no = or with it first, and read on`, () => {
                 expect(TraceHeaders.decodeBaggage(`a=1,${skipped},b=2`)).to.deep.equal([
                     ['a', '1'],
+                    ['b', '2'],
+                ]);
+            });
+        }
+
+        for (const empty of ['k=', ' k=', 'k=;p=1']) {
+            it(`should read '${empty}', with nothing after the =, as an empty value`, () => {
+                expect(TraceHeaders.decodeBaggage(`a=1,${empty},b=2`)).to.deep.equal([
+                    ['a', '1'],
+                    ['k', ''],
                     ['b', '2'],
                 ]);
             });

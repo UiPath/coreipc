@@ -200,15 +200,15 @@ export module TraceHeaders {
 
     /**
      * Like the OpenTelemetry propagators, skips a member it can't read, drops the properties (from the first ';') and keeps
-     * the last of a repeated key, in the first one's place. A member can't be read when its raw text has no '=', or has it
-     * first or last, its key isn't a token, or its value can't be decoded. Keys aren't decoded; values are trimmed and
-     * decoded.
+     * the last of a repeated key, in the first one's place. A member can't be read when it has no '=', or has it first, its
+     * key isn't a token, or its value can't be decoded. Keys aren't decoded; values are trimmed and decoded, so 'k=' has an
+     * empty value.
      */
     export function decodeBaggage(value: string): Array<[string, string]> {
         const entries = new Map<string, string>();
         for (const member of value.split(',')) {
             const separator = member.indexOf('=');
-            if (separator <= 0 || separator >= member.length - 1) {
+            if (separator <= 0) {
                 continue;
             }
             const key = trimOptionalWhitespace(member.substring(0, separator));

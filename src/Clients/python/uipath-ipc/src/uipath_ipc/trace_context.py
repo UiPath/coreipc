@@ -245,7 +245,7 @@ def incoming_scope(trace_context: TraceContext | None) -> Iterator[None]:
         _override.reset(override_token)
 
 
-# --- The headers, as W3CPropagator reads and writes them ------------------------
+# --- The headers ---------------------------------------------------------------
 
 
 def _is_valid_traceparent(value: str) -> bool:
@@ -320,14 +320,14 @@ def _well_formed(text: str) -> str:
 def _decode_baggage(baggage: str) -> dict[str, str]:
     """Like the OpenTelemetry propagators, skips a member it can't read,
     drops the properties (from the first ';') and keeps the last of a
-    repeated key, in the first one's place. A member can't be read when its
-    raw text has no '=', or has it first or last, its trimmed key isn't a
-    token, or its value has a non-ASCII character or a '%' without two hex
-    digits. Keys aren't decoded; values are trimmed and decoded."""
+    repeated key, in the first one's place. A member can't be read when it
+    has no '=', or has it first, its trimmed key isn't a token, or its value
+    has a non-ASCII character or a '%' without two hex digits. Keys aren't
+    decoded; values are trimmed and decoded, so 'k=' has an empty value."""
     entries: dict[str, str] = {}
     for member in baggage.split(","):
         equal = member.find("=")
-        if equal <= 0 or equal == len(member) - 1:
+        if equal <= 0:
             continue
         key = member[:equal].strip(" \t")
         value = member[equal + 1 :].split(";", 1)[0].strip(" \t")

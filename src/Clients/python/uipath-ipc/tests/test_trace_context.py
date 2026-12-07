@@ -222,7 +222,7 @@ def test_baggage_over_the_limits_like_w3c_propagator() -> None:
         (" k = v ", "k = v"),
         ("a=1,foo,b=2", "a = 1, b = 2"),
         ("foo,a=1", "a = 1"),
-        ("a=1,b=,c=3", "a = 1, c = 3"),
+        ("a=1,b=,c=3", "a = 1, b = , c = 3"),
         ("a=1,b= ,c=3", "a = 1, b = , c = 3"),
         ("a=1,Bad Key=2,b=2", "a = 1, b = 2"),
         ("a=50%,b=2", "b = 2"),
@@ -235,7 +235,7 @@ def test_baggage_over_the_limits_like_w3c_propagator() -> None:
     ],
     ids=[
         "format", "trimmed", "skips-no-equal", "skips-a-first-no-equal",
-        "skips-equal-last", "equal-last-before-trim", "skips-a-non-token-key",
+        "empty-value", "value-of-spaces", "skips-a-non-token-key",
         "skips-a-broken-escape", "skips-raw-non-ascii", "properties-dropped",
         "key-not-decoded", "last-wins", "escape-kept", "escape-uppercased",
     ],
@@ -476,9 +476,19 @@ def test_baggage_decoding_follows_opentelemetry() -> None:
     assert list(_decode_baggage(" a = 1 ,b= ,c=3 ;ttl=30,Bad Key=4,k%41=5,a=6,d=7,").items()) == [
         ("a", "6"), ("b", ""), ("c", "3"), ("k%41", "5"), ("d", "7"),
     ]
-    # A member with no '=', or with it first or last, is skipped, not the rest with it.
-    for skipped in ("foo", "", "=x", "k=", " k="):
+    # A member with no '=', or with it first, is skipped, not the rest with it.
+    for skipped in ("foo", "", "=x"):
         assert _decode_baggage(f"a=1,{skipped},b=2") == {"a": "1", "b": "2"}
+    # One with nothing after the '=' has an empty value.
+    for empty in ("k=", " k=", "k=;p=1"):
+        assert _decode_baggage(f"a=1,{empty},b=2") == {"a": "1", "k": "", "b": "2"}
+
+
+def test_baggage_decoding_keeps_the_parents_value_of_a_key_dotnet_sends_twice() -> None:
+    # As .NET sends a key set on a parent and a child (TraceContextTests.cs): the child's value first.
+    assert list(_decode_baggage("shared = child, inherited = parent, shared = parent").items()) == [
+        ("shared", "parent"), ("inherited", "parent"),
+    ]
 
 
 # --- OpenTelemetry precedence -------------------------------------------------------
