@@ -40,7 +40,7 @@ steps:
 
 # ---------------------------------------------------------------------
 # GitHub Packages publishing happens in GitHub Actions (.github/workflows/cd-npm.yml),
-# with the job's own GITHUB_TOKEN. This stage only tells it what to publish.
+# with the job's own GITHUB_TOKEN. This stage hands it the CI build's tarballs.
 # ---------------------------------------------------------------------
 # Why: from Azure Pipelines, GitHub Packages only accepts classic GitHub PATs,
 # which UiPath no longer allows. The `PublishNPM` service connection's PAT was
@@ -49,44 +49,85 @@ steps:
 # (#devops, 2026-12-07) is to publish from GitHub Actions instead, the same way
 # PyPI already is (cd.yml). The `PublishNPM` service connection is no longer used.
 #
-# The version comes from the CI build's own artifact, so GitHub publishes exactly
-# the version ADO built (e.g. 3.0.0-20261207-03). The commit comes from that build.
-# Needs the `github-dispatch` variable group (secret GITHUB_DISPATCH_TOKEN).
+# How: the two tarballs the CI build packed and tested (dist-packages/*.tgz) go on a
+# DRAFT GitHub release for the build's commit; then a `publish-npm` dispatch tells
+# GitHub Actions which release to publish. GitHub publishes those exact files and
+# deletes the draft. Only master builds are published (same rule as PyPI).
+# Needs the `github-dispatch` variable group (secret GITHUB_DISPATCH_TOKEN,
+# Contents: read & write on UiPath/coreipc).
+#
+# This stage goes green once GitHub has accepted the job, not when the packages are
+# out: follow (and approve, if the `npm` environment asks) the GitHub run it links.
 # ---------------------------------------------------------------------
 - script: |
     set -euo pipefail
-    dir="$(System.DefaultWorkingDirectory)/unzipped/dist/prepack"
-    VERSION=$(jq -r .version "$dir/node/package.json")
-    WEB_VERSION=$(jq -r .version "$dir/web/package.json")
+    root="$(System.DefaultWorkingDirectory)/unzipped"
+    VERSION=$(jq -r .version "$root/dist/prepack/node/package.json")
+    WEB_VERSION=$(jq -r .version "$root/dist/prepack/web/package.json")
     if [ "$VERSION" != "$WEB_VERSION" ]; then
       echo "##vso[task.logissue type=error]Node package is ${VERSION} but Web package is ${WEB_VERSION}."
       exit 1
     fi
+    NODE_TGZ="$root/dist-packages/uipath-coreipc-${VERSION}.tgz"
+    WEB_TGZ="$root/dist-packages/uipath-coreipc-web-${VERSION}.tgz"
+    for f in "$NODE_TGZ" "$WEB_TGZ"; do
+      if [ ! -f "$f" ]; then
+        echo "##vso[task.logissue type=error]The CI artifact has no $(basename "$f")."
+        exit 1
+      fi
+    done
 
+    # The CI build's branch and commit (ADO REST).
     build=$(curl -sSf -H "Authorization: Bearer $SYSTEM_ACCESSTOKEN" \
       "${SYSTEM_COLLECTIONURI}${SYSTEM_TEAMPROJECT}/_apis/build/builds/${SOURCE_BUILD_ID}?api-version=7.1")
-    SHA=$(printf '%s' "$build" | jq -r '.sourceVersion')
-    BRANCH=$(printf '%s' "$build" | jq -r '.sourceBranch')
+    SHA=$(jq -r '.sourceVersion' <<<"$build")
+    BRANCH=$(jq -r '.sourceBranch' <<<"$build")
     echo "build ${SOURCE_BUILD_ID}: branch=${BRANCH} commit=${SHA} npm version=${VERSION}"
-    if ! printf '%s' "$SHA" | grep -Eq '^[0-9a-fA-F]{40}$'; then
+    if [ "$BRANCH" != "refs/heads/master" ]; then
+      echo "##vso[task.logissue type=warning]Not a master build (${BRANCH}): npm packages are only published from master. Nothing published."
+      echo "##vso[task.complete result=SucceededWithIssues;]"
+      exit 0
+    fi
+    if ! grep -Eq '^[0-9a-fA-F]{40}$' <<<"$SHA"; then
       echo "##vso[task.logissue type=error]No valid commit SHA for build ${SOURCE_BUILD_ID} (got '${SHA}')."
       exit 1
     fi
 
-    resp=$(mktemp)
-    code=$(curl -sS -o "$resp" -w '%{http_code}' -X POST \
-      -H "Accept: application/vnd.github+json" \
-      -H "Authorization: Bearer $GITHUB_DISPATCH_TOKEN" \
-      -H "X-GitHub-Api-Version: 2022-11-28" \
-      https://api.github.com/repos/UiPath/coreipc/dispatches \
-      -d"{\"event_type\":\"publish-npm\",\"client_payload\":{\"sha\":\"${SHA}\",\"version\":\"${VERSION}\"}}")
-    if [ "$code" != "204" ]; then
-      echo "GitHub replied HTTP ${code}: $(cat "$resp")"
-      echo "##vso[task.logissue type=error]repository_dispatch failed (HTTP ${code}). If it is 401/403, GITHUB_DISPATCH_TOKEN in the 'github-dispatch' variable group was revoked or lacks Contents: write on UiPath/coreipc."
-      exit 1
-    fi
-    echo "Dispatched publish-npm. Approve and follow the run at https://github.com/UiPath/coreipc/actions/workflows/cd-npm.yml"
-  displayName: 'Ask GitHub Actions to publish to GitHub Packages'
+    # github METHOD URL [curl args...]: prints the body, fails with GitHub's reply on a non-2xx.
+    github() {
+      local method=$1 url=$2; shift 2
+      local resp code
+      resp=$(mktemp)
+      code=$(curl -sS -o "$resp" -w '%{http_code}' -X "$method" \
+        -H "Accept: application/vnd.github+json" \
+        -H "Authorization: Bearer $GITHUB_DISPATCH_TOKEN" \
+        -H "X-GitHub-Api-Version: 2022-11-28" \
+        "$@" "$url")
+      if [ "${code:0:1}" != "2" ]; then
+        echo "GitHub replied HTTP ${code} to ${method} ${url}: $(cat "$resp")" >&2
+        echo "##vso[task.logissue type=error]GitHub call failed (HTTP ${code}). If it is 401/403, GITHUB_DISPATCH_TOKEN in the 'github-dispatch' variable group was revoked or lacks Contents: read & write on UiPath/coreipc."
+        return 1
+      fi
+      cat "$resp"
+    }
+    api=https://api.github.com/repos/UiPath/coreipc
+
+    release=$(github POST "$api/releases" -d "$(jq -nc --arg t "npm-v${VERSION}" --arg sha "$SHA" \
+      '{tag_name: $t, target_commitish: $sha, name: "npm \($t) (staging for cd-npm.yml, deleted once published)", draft: true}')")
+    RELEASE_ID=$(jq -r .id <<<"$release")
+    # Don't leave a stray draft behind if anything below fails.
+    trap 'github DELETE "$api/releases/$RELEASE_ID" >/dev/null || true' ERR
+
+    for f in "$NODE_TGZ" "$WEB_TGZ"; do
+      github POST "https://uploads.github.com/repos/UiPath/coreipc/releases/${RELEASE_ID}/assets?name=$(basename "$f")" \
+        -H "Content-Type: application/gzip" --data-binary "@$f" >/dev/null
+      echo "Attached $(basename "$f") to draft release ${RELEASE_ID}"
+    done
+
+    github POST "$api/dispatches" -d "$(jq -nc --arg sha "$SHA" --arg id "$RELEASE_ID" \
+      '{event_type: "publish-npm", client_payload: {sha: $sha, release_id: $id}}')" >/dev/null
+    echo "Dispatched publish-npm. Follow (and approve, if asked) the run at https://github.com/UiPath/coreipc/actions/workflows/cd-npm.yml"
+  displayName: 'Hand the CI tarballs to GitHub Actions for GitHub Packages'
   env:
     SYSTEM_ACCESSTOKEN: $(System.AccessToken)
     SYSTEM_COLLECTIONURI: $(System.CollectionUri)
