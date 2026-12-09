@@ -544,6 +544,23 @@ async def test_posix_server_removes_socket_file_on_close() -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX unix-socket lifecycle")
+async def test_posix_rooted_name_serves_and_connects_at_that_path() -> None:
+    """A rooted name is the socket path on both ends, so a client reaches a
+    server that a peer (.NET, TypeScript) bound at a full path of its own."""
+    path = f"/tmp/uipath-ipc-rooted-{uuid.uuid4().hex}.sock"
+    server = IpcServer(NamedPipeServerTransport(path), {ICalculator: Calculator()})
+    await server.start()
+    try:
+        assert stat.S_ISSOCK(os.stat(path).st_mode)
+        async with IpcClient(NamedPipeClientTransport(path)) as client:
+            svc = client.get_proxy(ICalculator)
+            assert await asyncio.wait_for(svc.Add(2.0, 3.0), timeout=5) == 5.0
+    finally:
+        await server.aclose()
+    assert not os.path.exists(path)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX unix-socket lifecycle")
 async def test_posix_socket_is_owner_only_regardless_of_umask() -> None:
     """The socket is chmod'd to 0o600 after bind, so even a permissive umask
     can't leave it group/world-connectable (mirrors .NET's owner-only perms)."""

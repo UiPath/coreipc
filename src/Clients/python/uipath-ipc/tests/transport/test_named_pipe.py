@@ -63,6 +63,13 @@ def test_posix_address_empty_tmpdir_falls_back_to_tmp(monkeypatch) -> None:
     )
 
 
+
+def test_posix_address_uses_a_rooted_name_as_is(monkeypatch) -> None:
+    """As in .NET and the TypeScript client: a rooted name is the socket path."""
+    monkeypatch.setenv("TMPDIR", "/var/folders/xy")
+    assert NamedPipeClientTransport(pipe_name="/tmp/robot.sock")._posix_address == "/tmp/robot.sock"
+    assert NamedPipeServerTransport(pipe_name="/tmp/robot.sock")._posix_address == "/tmp/robot.sock"
+
 def test_is_immutable() -> None:
     """frozen=True means assignment raises."""
     t = NamedPipeClientTransport(pipe_name="test")
