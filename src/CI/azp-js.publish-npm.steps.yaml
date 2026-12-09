@@ -56,8 +56,8 @@ steps:
 # Needs the `github-dispatch` variable group (secret GITHUB_DISPATCH_TOKEN,
 # Contents: read & write on UiPath/coreipc).
 #
-# This stage goes green once GitHub has accepted the job, not when the packages are
-# out: follow (and approve, if the `npm` environment asks) the GitHub run it links.
+# The stage then waits for that GitHub run (azp-github-dispatch.steps.yaml): green
+# means the packages are out, red means they aren't.
 # ---------------------------------------------------------------------
 - script: |
     set -euo pipefail
@@ -112,7 +112,13 @@ steps:
     }
     api=https://api.github.com/repos/UiPath/coreipc
 
-    release=$(github POST "$api/releases" -d "$(jq -nc --arg t "npm-v${VERSION}" --arg sha "$SHA" \
+    # Drop drafts an earlier, failed attempt left for this version.
+    for old in $(github GET "$api/releases?per_page=100" | jq -r --arg t "npm-v${VERSION}" '.[] | select(.draft and .tag_name == $t) | .id'); do
+      github DELETE "$api/releases/$old" >/dev/null
+      echo "Deleted the stale draft release $old"
+    done
+
+    release=$(github POST "$api/releases"-d "$(jq -nc --arg t "npm-v${VERSION}" --arg sha "$SHA" \
       '{tag_name: $t, target_commitish: $sha, name: "npm \($t) (staging for cd-npm.yml, deleted once published)", draft: true}')")
     RELEASE_ID=$(jq -r .id <<<"$release")
     # Don't leave a stray draft behind if anything below fails.
@@ -124,10 +130,10 @@ steps:
       echo "Attached $(basename "$f") to draft release ${RELEASE_ID}"
     done
 
-    github POST "$api/dispatches" -d "$(jq -nc --arg sha "$SHA" --arg id "$RELEASE_ID" \
-      '{event_type: "publish-npm", client_payload: {sha: $sha, release_id: $id}}')" >/dev/null
-    echo "Dispatched publish-npm. Follow (and approve, if asked) the run at https://github.com/UiPath/coreipc/actions/workflows/cd-npm.yml"
-  displayName: 'Hand the CI tarballs to GitHub Actions for GitHub Packages'
+    trap - ERR
+    # Tell the next step what to dispatch.
+    echo "##vso[task.setvariable variable=GitHubDispatchPayload]$(jq -nc --arg sha "$SHA" --arg id "$RELEASE_ID" '{sha: $sha, release_id: $id}')"
+  displayName: 'Put the CI tarballs on a draft GitHub release'
   env:
     SYSTEM_ACCESSTOKEN: $(System.AccessToken)
     SYSTEM_COLLECTIONURI: $(System.CollectionUri)
@@ -137,3 +143,8 @@ steps:
     ${{ else }}:
       SOURCE_BUILD_ID: ${{ parameters.reuseArtifactsFromBuildId }}
     GITHUB_DISPATCH_TOKEN: $(GITHUB_DISPATCH_TOKEN)
+
+- template: azp-github-dispatch.steps.yaml
+  parameters:
+    eventType: publish-npm
+    workflowFile: cd-npm.yml

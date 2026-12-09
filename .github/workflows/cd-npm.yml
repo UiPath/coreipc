@@ -19,6 +19,9 @@ name: Publish @uipath/coreipc to GitHub Packages
 # Write role under Package settings → Manage Actions access, for both packages.
 # The `npm` environment can be given required reviewers in the repo settings.
 
+# ADO finds this run by its name and waits for it (src/CI/azp-github-dispatch.steps.yaml).
+run-name: publish-npm ${{ github.event.client_payload.ado_run }}
+
 on:
   repository_dispatch:
     types: [publish-npm]
