@@ -1,0 +1,94 @@
+# Send a repository_dispatch to UiPath/coreipc and WAIT for the GitHub Actions run it
+# starts, so this ADO step goes green only once GitHub has actually published, and
+# red if it didn't. No run keeps going on GitHub after the ADO stage is done.
+#
+# An earlier step in the job decides whether to publish: it sets the job variable
+# `GitHubDispatchPayload` to the client_payload JSON. Left unset, this step is
+# skipped. The run is found by its name: the workflow's `run-name` must be
+# "<eventType> <client_payload.ado_run>"; `ado_run` is added here and is unique
+# per ADO job attempt.
+#
+# Uses GITHUB_DISPATCH_TOKEN (variable group `github-dispatch`): Contents: read &
+# write to dispatch, Actions: read to follow the run.
+parameters:
+  - name: eventType        # e.g. publish-npm
+    type: string
+  - name: workflowFile     # e.g. cd-npm.yml
+    type: string
+  - name: timeoutMinutes   # how long to wait, approvals included
+    type: number
+    default: 80
+
+steps:
+- script: |
+    set -euo pipefail
+    api=https://api.github.com/repos/UiPath/coreipc
+    workflow_url="https://github.com/UiPath/coreipc/actions/workflows/${WORKFLOW_FILE}"
+    ADO_RUN="${BUILD_ID}-${JOB_ATTEMPT}"
+
+    # github METHOD URL [curl args...]: prints the body, fails with GitHub's reply on a non-2xx.
+    github() {
+      local method=$1 url=$2; shift 2
+      local resp code
+      resp=$(mktemp)
+      code=$(curl -sS -o "$resp" -w '%{http_code}' -X "$method" \
+        -H "Accept: application/vnd.github+json" \
+        -H "Authorization: Bearer $GITHUB_DISPATCH_TOKEN" \
+        -H "X-GitHub-Api-Version: 2022-11-28" \
+        "$@" "$url")
+      if [ "${code:0:1}" != "2" ]; then
+        echo "GitHub replied HTTP ${code} to ${method} ${url}: $(cat "$resp")" >&2
+        echo "##vso[task.logissue type=error]GitHub call failed (HTTP ${code}). If it is 401/403, GITHUB_DISPATCH_TOKEN in the 'github-dispatch' variable group was revoked or lacks Contents: read & write and Actions: read on UiPath/coreipc."
+        return 1
+      fi
+      cat "$resp"
+    }
+
+    payload=$(jq -c --arg run "$ADO_RUN" '. + {ado_run: $run}' <<<"$PAYLOAD")
+    github POST "$api/dispatches" -d "$(jq -nc --arg e "$EVENT_TYPE" --argjson p "$payload" \
+      '{event_type: $e, client_payload: $p}')" >/dev/null
+    echo "Dispatched ${EVENT_TYPE} (${payload}). Waiting for its run on ${workflow_url}"
+
+    # Find the run by name (GitHub doesn't return its id), then wait for it to finish.
+    title="${EVENT_TYPE} ${ADO_RUN}"
+    deadline=$(( $(date +%s) + TIMEOUT_MINUTES * 60 ))
+    run_id=""
+    last=""
+    while :; do
+      if [ "$(date +%s)" -ge "$deadline" ]; then
+        echo "##vso[task.logissue type=error]Gave up after ${TIMEOUT_MINUTES} min waiting for '${title}' (last state: ${last:-not started}). See ${workflow_url}"
+        exit 1
+      fi
+      if [ -z "$run_id" ]; then
+        run_id=$(github GET "$api/actions/workflows/${WORKFLOW_FILE}/runs?event=repository_dispatch&per_page=30" \
+          | jq -r --arg t "$title" '[.workflow_runs[] | select(.display_title == $t)][0].id // empty')
+        [ -z "$run_id" ] && { sleep 10; continue; }
+        echo "Run: https://github.com/UiPath/coreipc/actions/runs/${run_id}"
+      fi
+      run=$(github GET "$api/actions/runs/${run_id}")
+      status=$(jq -r .status <<<"$run"); conclusion=$(jq -r '.conclusion // ""' <<<"$run")
+      if [ "$status" != "$last" ]; then
+        echo "$(date -u +%H:%M:%S) ${status}"
+        [ "$status" = "waiting" ] && echo "Waiting for an approval on GitHub: https://github.com/UiPath/coreipc/actions/runs/${run_id}"
+        last=$status
+      fi
+      if [ "$status" = "completed" ]; then
+        if [ "$conclusion" = "success" ]; then
+          echo "GitHub run succeeded."
+          exit 0
+        fi
+        echo "##vso[task.logissue type=error]GitHub run ended '${conclusion}': https://github.com/UiPath/coreipc/actions/runs/${run_id}"
+        exit 1
+      fi
+      sleep 20
+    done
+  displayName: 'GitHub: ${{ parameters.eventType }} and wait for it to finish'
+  condition: and(succeeded(), ne(variables['GitHubDispatchPayload'], ''))
+  env:
+    PAYLOAD: $(GitHubDispatchPayload)
+    EVENT_TYPE: ${{ parameters.eventType }}
+    WORKFLOW_FILE: ${{ parameters.workflowFile }}
+    TIMEOUT_MINUTES: ${{ parameters.timeoutMinutes }}
+    BUILD_ID: $(Build.BuildId)
+    JOB_ATTEMPT: $(System.JobAttempt)
+    GITHUB_DISPATCH_TOKEN: $(GITHUB_DISPATCH_TOKEN)

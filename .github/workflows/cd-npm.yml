@@ -1,0 +1,141 @@
+name: Publish @uipath/coreipc to GitHub Packages
+
+# Publishes the npm packages (@uipath/coreipc for Node, @uipath/coreipc-web) to
+# GitHub Packages with the job's own GITHUB_TOKEN — no PAT. From Azure Pipelines,
+# GitHub Packages only accepts classic PATs, which UiPath no longer allows.
+#
+# ADO stays primary and nothing is rebuilt here. ADO's Publish_NPM stage attaches
+# the two tarballs the CI build produced and tested (dist-packages/*.tgz) to a
+# DRAFT GitHub release, then POSTs a repository_dispatch (publish-npm) with that
+# release's id and the build's commit. This job checks the commit is on master,
+# publishes those exact tarballs and deletes the draft. No `npm ci`, no package
+# scripts: no third-party code runs next to the `packages: write` token.
+#
+# Safe to re-run: a package whose version is already published is skipped, and the
+# draft is only deleted once both packages are out. There is no workflow_dispatch,
+# so it can't fire by accident. Same pattern as cd.yml (PyPI).
+#
+# Prereqs: if the first run gets a 403, a package admin adds UiPath/coreipc with the
+# Write role under Package settings → Manage Actions access, for both packages.
+# The `npm` environment can be given required reviewers in the repo settings.
+
+# ADO finds this run by its name and waits for it (src/CI/azp-github-dispatch.steps.yaml).
+run-name: publish-npm ${{ github.event.client_payload.ado_run }}
+
+on:
+  repository_dispatch:
+    types: [publish-npm]
+
+permissions:
+  contents: read
+
+# Never let two publish runs race for the same packages.
+concurrency:
+  group: publish-npm-uipath-coreipc
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish CI tarballs (Node + Web)
+    runs-on: uipath-ubuntu-latest
+    environment: npm
+    permissions:
+      contents: write         # see and delete the draft release
+      packages: write         # npm publish to GitHub Packages
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+    steps:
+      # Untrusted input (client_payload) is read via env, never inlined into a
+      # run: script, and validated: a 40-char hex commit and a numeric release id.
+      - name: Validate dispatch payload
+        id: payload
+        env:
+          DISPATCH_SHA: ${{ github.event.client_payload.sha }}
+          DISPATCH_RELEASE_ID: ${{ github.event.client_payload.release_id }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$DISPATCH_SHA" | grep -Eq '^[0-9a-fA-F]{40}$'; then
+            echo "::error::client_payload.sha '$DISPATCH_SHA' is not a 40-char commit hash — refusing."; exit 1
+          fi
+          if ! printf '%s' "$DISPATCH_RELEASE_ID" | grep -Eq '^[0-9]+$'; then
+            echo "::error::client_payload.release_id '$DISPATCH_RELEASE_ID' is not a release id — refusing."; exit 1
+          fi
+          echo "sha=$DISPATCH_SHA" >> "$GITHUB_OUTPUT"
+          echo "release_id=$DISPATCH_RELEASE_ID" >> "$GITHUB_OUTPUT"
+
+      # Only master-merged code becomes an official package (same rule as cd.yml).
+      # compare master...SHA is "behind" or "identical" exactly when SHA is in master.
+      - name: Refuse commits that are not on master
+        env:
+          SHA: ${{ steps.payload.outputs.sha }}
+        run: |
+          set -euo pipefail
+          status=$(gh api "repos/$REPO/compare/master...$SHA" --jq .status)
+          if [ "$status" != "behind" ] && [ "$status" != "identical" ]; then
+            echo "::error::Commit $SHA is not on master (compare status: $status) — only master-merged code may be published."
+            exit 1
+          fi
+          echo "$SHA is on master — OK"
+
+      - name: Download the CI tarballs from the draft release
+        id: tarballs
+        env:
+          SHA: ${{ steps.payload.outputs.sha }}
+          RELEASE_ID: ${{ steps.payload.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          release=$(gh api "repos/$REPO/releases/$RELEASE_ID")
+          if [ "$(jq -r .draft <<<"$release")" != "true" ] || [ "$(jq -r .target_commitish <<<"$release")" != "$SHA" ]; then
+            echo "::error::Release $RELEASE_ID is not a draft for $SHA — refusing."; exit 1
+          fi
+          mkdir -p tarballs
+          version=""
+          for pkg in coreipc coreipc-web; do
+            asset=$(jq -c --arg p "uipath-$pkg-" '[.assets[] | select(.name | startswith($p) and (ltrimstr($p) | test("^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?[.]tgz$")))]' <<<"$release")
+            if [ "$(jq length <<<"$asset")" != "1" ]; then
+              echo "::error::Expected exactly one uipath-$pkg-<version>.tgz on release $RELEASE_ID."; exit 1
+            fi
+            name=$(jq -r '.[0].name' <<<"$asset")
+            gh api -H "Accept: application/octet-stream" "repos/$REPO/releases/assets/$(jq -r '.[0].id' <<<"$asset")" > "tarballs/$name"
+
+            # The tarball must say what its file name says.
+            manifest=$(tar -xzOf "tarballs/$name" package/package.json)
+            got_name=$(jq -r .name <<<"$manifest"); got_version=$(jq -r .version <<<"$manifest")
+            if [ "$got_name" != "@uipath/$pkg" ] || [ "$name" != "uipath-$pkg-$got_version.tgz" ]; then
+              echo "::error::$name contains $got_name@$got_version — refusing."; exit 1
+            fi
+            if [ -n "$version" ] && [ "$version" != "$got_version" ]; then
+              echo "::error::The Node and Web tarballs have different versions ($version, $got_version)."; exit 1
+            fi
+            version=$got_version
+          done
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Publishing @uipath/coreipc and @uipath/coreipc-web $version from $SHA"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: '20.20.2'   # same as azp-nodejs.yaml
+          registry-url: 'https://npm.pkg.github.com'
+          scope: '@uipath'
+
+      - name: Publish to GitHub Packages (skips what is already published)
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.tarballs.outputs.version }}
+        run: |
+          set -euo pipefail
+          for pkg in coreipc coreipc-web; do
+            if [ "$(npm view "@uipath/$pkg@$VERSION" version 2>/dev/null || true)" = "$VERSION" ]; then
+              echo "@uipath/$pkg@$VERSION is already published — skipping."
+              continue
+            fi
+            npm publish "tarballs/uipath-$pkg-$VERSION.tgz" --ignore-scripts
+          done
+
+      # Only after both packages are out, so a failed run can simply be re-run.
+      - name: Delete the draft release
+        env:
+          RELEASE_ID: ${{ steps.payload.outputs.release_id }}
+        run: gh api -X DELETE "repos/$REPO/releases/$RELEASE_ID"

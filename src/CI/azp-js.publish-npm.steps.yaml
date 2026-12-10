@@ -31,11 +31,6 @@ steps:
       artifactName: 'NPM package'
       targetPath: '$(Pipeline.Workspace)/NPM package'
 
-- task: NodeTool@0
-  displayName: 'Use Node.js 20.20.2'
-  inputs:
-    versionSpec: '20.20.2'
-
 - task: ExtractFiles@1
   displayName: 'Extract Files'
   inputs:
@@ -44,38 +39,112 @@ steps:
     cleanDestinationFolder: true
 
 # ---------------------------------------------------------------------
-# Secondary target: GitHub Packages (best-effort, currently expected to fail)
+# GitHub Packages publishing happens in GitHub Actions (.github/workflows/cd-npm.yml),
+# with the job's own GITHUB_TOKEN. This stage hands it the CI build's tarballs.
 # ---------------------------------------------------------------------
-# Following the May 11–12, 2026 npm supply-chain incident (Mini Shai-Hulud
-# / TanStack), UiPath revoked classic GitHub PATs org-wide and is migrating
-# everyone to fine-grained PATs. Fine-grained PATs don't have the Packages
-# permission available at org level for UiPath — so the existing
-# `PublishNPM` service connection can no longer authenticate.
+# Why: from Azure Pipelines, GitHub Packages only accepts classic GitHub PATs,
+# which UiPath no longer allows. The `PublishNPM` service connection's PAT was
+# revoked by SAML enforcement after the Oct 2026 security incident (run 14340280,
+# 2026-11-19: 403 "Your token's access was revoked"). DevOps' guidance
+# (#devops, 2026-12-07) is to publish from GitHub Actions instead, the same way
+# PyPI already is (cd.yml). The `PublishNPM` service connection is no longer used.
 #
-# Per Liviu Bud's #dev announcement on 2026-05-25, a sanctioned pipeline-
-# auth replacement is being worked on but not yet available:
-#   https://uipath.enterprise.slack.com/archives/CMDRA3VFH/p1779699547818419
+# How: the two tarballs the CI build packed and tested (dist-packages/*.tgz) go on a
+# DRAFT GitHub release for the build's commit; then a `publish-npm` dispatch tells
+# GitHub Actions which release to publish. GitHub publishes those exact files and
+# deletes the draft. Only master builds are published (same rule as PyPI).
+# Needs the `github-dispatch` variable group (secret GITHUB_DISPATCH_TOKEN,
+# Contents: read & write on UiPath/coreipc).
 #
-# We leave the GitHub Packages publish wired up with continueOnError so
-# (a) the run doesn't fail when the publish fails on policy, and
-# (b) the publish resumes automatically the moment the service connection
-#     is updated with whatever the platform team ships.
-#
-# Each Publish_NPM run will be marked "Succeeded with issues" until then.
-# Revert continueOnError when the publish path is healthy again.
+# The stage then waits for that GitHub run (azp-github-dispatch.steps.yaml): green
+# means the packages are out, red means they aren't.
 # ---------------------------------------------------------------------
-- task: Npm@1
-  displayName: 'Publish to GitHub Packages — NodeJS (best-effort)'
-  continueOnError: true
-  inputs:
-    command: 'publish'
-    workingDir: '$(System.DefaultWorkingDirectory)/unzipped/dist/prepack/node'
-    publishEndpoint: PublishNPM
+- script: |
+    set -euo pipefail
+    root="$(System.DefaultWorkingDirectory)/unzipped"
+    VERSION=$(jq -r .version "$root/dist/prepack/node/package.json")
+    WEB_VERSION=$(jq -r .version "$root/dist/prepack/web/package.json")
+    if [ "$VERSION" != "$WEB_VERSION" ]; then
+      echo "##vso[task.logissue type=error]Node package is ${VERSION} but Web package is ${WEB_VERSION}."
+      exit 1
+    fi
+    NODE_TGZ="$root/dist-packages/uipath-coreipc-${VERSION}.tgz"
+    WEB_TGZ="$root/dist-packages/uipath-coreipc-web-${VERSION}.tgz"
+    for f in "$NODE_TGZ" "$WEB_TGZ"; do
+      if [ ! -f "$f" ]; then
+        echo "##vso[task.logissue type=error]The CI artifact has no $(basename "$f")."
+        exit 1
+      fi
+    done
 
-- task: Npm@1
-  displayName: 'Publish to GitHub Packages — Web (best-effort)'
-  continueOnError: true
-  inputs:
-    command: 'publish'
-    workingDir: '$(System.DefaultWorkingDirectory)/unzipped/dist/prepack/web'
-    publishEndpoint: PublishNPM
+    # The CI build's branch and commit (ADO REST).
+    build=$(curl -sSf -H "Authorization: Bearer $SYSTEM_ACCESSTOKEN" \
+      "${SYSTEM_COLLECTIONURI}${SYSTEM_TEAMPROJECT}/_apis/build/builds/${SOURCE_BUILD_ID}?api-version=7.1")
+    SHA=$(jq -r '.sourceVersion' <<<"$build")
+    BRANCH=$(jq -r '.sourceBranch' <<<"$build")
+    echo "build ${SOURCE_BUILD_ID}: branch=${BRANCH} commit=${SHA} npm version=${VERSION}"
+    if [ "$BRANCH" != "refs/heads/master" ]; then
+      echo "##vso[task.logissue type=warning]Not a master build (${BRANCH}): npm packages are only published from master. Nothing published."
+      echo "##vso[task.complete result=SucceededWithIssues;]"
+      exit 0
+    fi
+    if ! grep -Eq '^[0-9a-fA-F]{40}$' <<<"$SHA"; then
+      echo "##vso[task.logissue type=error]No valid commit SHA for build ${SOURCE_BUILD_ID} (got '${SHA}')."
+      exit 1
+    fi
+
+    # github METHOD URL [curl args...]: prints the body, fails with GitHub's reply on a non-2xx.
+    github() {
+      local method=$1 url=$2; shift 2
+      local resp code
+      resp=$(mktemp)
+      code=$(curl -sS -o "$resp" -w '%{http_code}' -X "$method" \
+        -H "Accept: application/vnd.github+json" \
+        -H "Authorization: Bearer $GITHUB_DISPATCH_TOKEN" \
+        -H "X-GitHub-Api-Version: 2022-11-28" \
+        "$@" "$url")
+      if [ "${code:0:1}" != "2" ]; then
+        echo "GitHub replied HTTP ${code} to ${method} ${url}: $(cat "$resp")" >&2
+        echo "##vso[task.logissue type=error]GitHub call failed (HTTP ${code}). If it is 401/403, GITHUB_DISPATCH_TOKEN in the 'github-dispatch' variable group was revoked or lacks Contents: read & write on UiPath/coreipc."
+        return 1
+      fi
+      cat "$resp"
+    }
+    api=https://api.github.com/repos/UiPath/coreipc
+
+    # Drop drafts an earlier, failed attempt left for this version.
+    for old in $(github GET "$api/releases?per_page=100" | jq -r --arg t "npm-v${VERSION}" '.[] | select(.draft and .tag_name == $t) | .id'); do
+      github DELETE "$api/releases/$old" >/dev/null
+      echo "Deleted the stale draft release $old"
+    done
+
+    release=$(github POST "$api/releases"-d "$(jq -nc --arg t "npm-v${VERSION}" --arg sha "$SHA" \
+      '{tag_name: $t, target_commitish: $sha, name: "npm \($t) (staging for cd-npm.yml, deleted once published)", draft: true}')")
+    RELEASE_ID=$(jq -r .id <<<"$release")
+    # Don't leave a stray draft behind if anything below fails.
+    trap 'github DELETE "$api/releases/$RELEASE_ID" >/dev/null || true' ERR
+
+    for f in "$NODE_TGZ" "$WEB_TGZ"; do
+      github POST "https://uploads.github.com/repos/UiPath/coreipc/releases/${RELEASE_ID}/assets?name=$(basename "$f")" \
+        -H "Content-Type: application/gzip" --data-binary "@$f" >/dev/null
+      echo "Attached $(basename "$f") to draft release ${RELEASE_ID}"
+    done
+
+    trap - ERR
+    # Tell the next step what to dispatch.
+    echo "##vso[task.setvariable variable=GitHubDispatchPayload]$(jq -nc --arg sha "$SHA" --arg id "$RELEASE_ID" '{sha: $sha, release_id: $id}')"
+  displayName: 'Put the CI tarballs on a draft GitHub release'
+  env:
+    SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+    SYSTEM_COLLECTIONURI: $(System.CollectionUri)
+    SYSTEM_TEAMPROJECT: $(System.TeamProject)
+    ${{ if in(parameters.reuseArtifactsFromBuildId, '0', '') }}:
+      SOURCE_BUILD_ID: $(Build.BuildId)
+    ${{ else }}:
+      SOURCE_BUILD_ID: ${{ parameters.reuseArtifactsFromBuildId }}
+    GITHUB_DISPATCH_TOKEN: $(GITHUB_DISPATCH_TOKEN)
+
+- template: azp-github-dispatch.steps.yaml
+  parameters:
+    eventType: publish-npm
+    workflowFile: cd-npm.yml

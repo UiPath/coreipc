@@ -7,6 +7,9 @@ name: Publish uipath-ipc to PyPI
 # commits) and there is no workflow_dispatch, so it can't fire by accident. Prereqs:
 # a PyPI Trusted Publisher (UiPath/coreipc, workflow cd.yml, env pypi) + protected `pypi` env.
 
+# ADO finds this run by its name and waits for it (src/CI/azp-github-dispatch.steps.yaml).
+run-name: publish-pypi ${{ github.event.client_payload.ado_run }}
+
 on:
   repository_dispatch:
     types: [publish-pypi]

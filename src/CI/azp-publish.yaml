@@ -32,7 +32,7 @@ parameters:
     default: true
 
   - name: publishNpm
-    displayName: 'Publish NPM (Node + Web) → uipath-ipc-deps (+ GitHub Packages best-effort)'
+    displayName: 'Publish NPM (Node + Web) → GitHub Packages (via GitHub Actions)'
     type: boolean
     default: true
 
@@ -120,9 +120,12 @@ stages:
   - stage: Publish_NPM
     displayName: '🚚 Publish NPM'
     dependsOn: []
+    variables:
+      - group: github-dispatch          # supplies secret GITHUB_DISPATCH_TOKEN
     jobs:
     - deployment: Publish_NPM_Packages
-      displayName: '📦 Publish NPM (Node + Web)'
+      displayName: '📦 Publish NPM (Node + Web) via GitHub Actions'
+      timeoutInMinutes: 90   # waits for the GitHub run (up to 80 min, approvals included)
       environment: 'NPM-Packages'
       pool:
         vmImage: ubuntu-latest
@@ -161,7 +164,8 @@ stages:
 # succeeded — no PyPI publish on any ADO failure. It resolves the published buildId's
 # exact commit (ADO REST) and gates upstream — only a genuine NEW MASTER release
 # whispers (branch builds and already-published versions are skipped), so the GitHub
-# Action is never triggered just to refuse. Needs var group `github-dispatch`.
+# Action is never triggered just to refuse. It then waits for the GitHub run, so the
+# stage is green only once the package is on PyPI. Needs var group `github-dispatch`.
 - ${{ if and(not(in(parameters.buildId, '', '0')), eq(parameters.publishPyPI, true)) }}:
   - stage: Notify_GitHub
     displayName: '📣 Notify GitHub → PyPI (master, new version only)'
@@ -177,6 +181,7 @@ stages:
     jobs:
     - job: dispatch
       displayName: 'repository_dispatch → UiPath/coreipc'
+      timeoutInMinutes: 90   # waits for the GitHub run (up to 80 min, approvals included)
       pool:
         vmImage: 'ubuntu-latest'
       steps:
@@ -218,18 +223,18 @@ stages:
               exit 0
             fi
 
-            # 4. New master release → whisper to GitHub to publish it.
-            echo "Dispatching publish-pypi for uipath-ipc ${VERSION} (${SHA})"
-            curl -sSf -X POST \
-              -H "Accept: application/vnd.github+json" \
-              -H "Authorization: Bearer $GITHUB_DISPATCH_TOKEN" \
-              -H "X-GitHub-Api-Version: 2022-11-28" \
-              https://api.github.com/repos/UiPath/coreipc/dispatches \
-              -d "{\"event_type\":\"publish-pypi\",\"client_payload\":{\"sha\":\"${SHA}\"}}"
-          displayName: 'Gate on master + unpublished version, then dispatch'
+            # 4. New master release → the next step has GitHub publish it and waits.
+            echo "uipath-ipc ${VERSION} (${SHA}) goes to PyPI"
+            echo "##vso[task.setvariable variable=GitHubDispatchPayload]{\"sha\":\"${SHA}\"}"
+          displayName: 'Gate on master + unpublished version'
           env:
             SYSTEM_ACCESSTOKEN: $(System.AccessToken)
             SYSTEM_COLLECTIONURI: $(System.CollectionUri)
             SYSTEM_TEAMPROJECT: $(System.TeamProject)
             BUILD_ID: ${{ parameters.buildId }}
-            GITHUB_DISPATCH_TOKEN: $(GITHUB_DISPATCH_TOKEN)
+
+        # Sends publish-pypi and waits for cd.yml, so green means it's on PyPI.
+        - template: azp-github-dispatch.steps.yaml
+          parameters:
+            eventType: publish-pypi
+            workflowFile: cd.yml

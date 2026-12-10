@@ -25,22 +25,16 @@ steps:
     env:
       DotNet_MainProjectPath: $(DotNet_MainProjectPath)
 
-  # If $(PublishRelease) != "true" then compute $(FullVersion) as $(Version)-$(Build.BuildNumber)
-  - task: VariableTransformTask@1
-    displayName: '$(Label_Initialization) Compute $[FullVersion] when $[PublishRelease] is not true'
-    inputs:
-      value: '$(Version)-$(Build.BuildNumber)'
-      variableName: 'FullVersion'
-      IsSecret: false
-      transformAction: 'none'
-    condition: ne(variables['PublishRelease'], 'true')
-
-  # If $(PublishRelease) == "true" then compute $(FullVersion) as $(Version)
-  - task: VariableTransformTask@1
-    displayName: '$(Label_Initialization) Compute $[FullVersion] when $[PublishRelease] is "true"'
-    inputs:
-      value: '$(Version)'
-      variableName: 'FullVersion'
-      IsSecret: false
-      transformAction: 'none'
-    condition: eq(variables['PublishRelease'], 'true')
+  # $(FullVersion) = $(Version) when $(PublishRelease) is "true", else $(Version)-$(Build.BuildNumber).
+  # A plain script instead of VariableTransformTask@1, which runs on Node 6: ADO warns
+  # that tasks on retired Node versions "will begin to fail".
+  - pwsh: |
+      $full = if ($env:PUBLISH_RELEASE -eq 'true') { $env:VERSION } else { "$($env:VERSION)-$($env:BUILD_NUMBER)" }
+      Write-Host "FullVersion = $full"
+      Write-Host "##vso[task.setvariable variable=FullVersion;]$full"
+    displayName: '$(Label_Initialization) Compute $[FullVersion]'
+    env:
+      VERSION: $(Version)
+      BUILD_NUMBER: $(Build.BuildNumber)
+      # Left as the literal "$(PublishRelease)" when the variable isn't set, so not "true".
+      PUBLISH_RELEASE: $(PublishRelease)
