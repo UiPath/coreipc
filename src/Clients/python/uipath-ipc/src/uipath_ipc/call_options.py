@@ -20,9 +20,9 @@ class IpcCallOptions:
     """Options applied to every call made on the current context."""
 
     #: Seconds before the caller gives up; negative means no timeout (see ``INFINITE_REQUEST_TIMEOUT``),
-    #: as for ``Message.request_timeout``. 0, the default, sets no deadline: calls use the client's own
-    #: timeout, even inside an outer ``push``. Build on ``current()`` with ``dataclasses.replace`` to keep it.
-    request_timeout: float = 0.0
+    #: as for ``Message.request_timeout``. None, the default, or 0 sets no deadline: calls use the client's
+    #: own timeout, even inside an outer ``push``. Build on ``current()`` with ``dataclasses.replace`` to keep it.
+    request_timeout: float | None = None
 
     @staticmethod
     def current() -> IpcCallOptions:
