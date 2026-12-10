@@ -54,9 +54,10 @@ export class RpcRequestFactory {
 
         ct = ct ?? CancellationToken.none;
 
+        const ambientTimeout = AmbientCallOptions.current().requestTimeout;
         const timeout =
             message?.RequestTimeout ??
-            AmbientCallOptions.current().requestTimeout ??
+            (ambientTimeout?.isZero ? undefined : ambientTimeout) ??
             params.sp.configStore.getRequestTimeout(
                 params.address,
                 params.service,

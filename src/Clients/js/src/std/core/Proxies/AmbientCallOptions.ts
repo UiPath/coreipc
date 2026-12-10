@@ -15,7 +15,7 @@ import { TraceContextRuntime } from '../Telemetry';
 export module AmbientCallOptions {
     /** Options applied to every outgoing call on the current asynchronous flow. */
     export interface Options {
-        /** Unset, calls use the client's own timeout, even inside an outer scope. */
+        /** Unset or zero, calls use the client's own timeout, even inside an outer scope. */
         readonly requestTimeout?: TimeSpan;
     }
 

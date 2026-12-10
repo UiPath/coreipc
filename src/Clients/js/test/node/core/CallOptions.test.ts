@@ -159,4 +159,16 @@ describe('ambient call options', () => {
         expect(seen).to.deep.equal({});
         expect(factory.channel!.timeouts).to.deep.equal([timeout, Timeout.infiniteTimeSpan]);
     });
+
+    it('treat a zero timeout as unset, so a call uses the client timeout even inside an outer scope', async () => {
+        const { channelManager, factory } = arrangeCallbacks({});
+
+        await IpcCallOptions.run({ requestTimeout: TimeSpan.fromSeconds(7) }, () =>
+            IpcCallOptions.run({ ...IpcCallOptions.current(), requestTimeout: TimeSpan.zero }, () =>
+                channelManager.invokeMethod(MockService, 'DoWork', []),
+            ),
+        );
+
+        expect(factory.channel!.timeouts).to.deep.equal([Timeout.infiniteTimeSpan]);
+    });
 });

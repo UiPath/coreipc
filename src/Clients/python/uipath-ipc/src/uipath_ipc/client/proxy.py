@@ -121,7 +121,7 @@ class _IpcProxy:
         # Ambient options sit between the client default and an explicit Message argument,
         # which the arg scan below still lets win.
         ambient = IpcCallOptions.current()
-        if ambient.request_timeout != 0:
+        if ambient.request_timeout is not None and ambient.request_timeout != 0:
             wire_timeout = ambient.request_timeout
             client_timeout = ambient.request_timeout
         # Only forward a local cancel/timeout to the peer when the contract

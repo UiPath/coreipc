@@ -243,3 +243,14 @@ async def test_an_explicit_message_still_beats_the_ambient() -> None:
 
         t.reader.feed_data(_response_frame(Response(request_id="1", data='"pong"')))
         await asyncio.wait_for(task, timeout=1.0)
+
+
+async def test_a_none_ambient_timeout_keeps_the_client_deadline() -> None:
+    t = _FakeTransport()
+    async with IpcClient(t, request_timeout=0.05) as client:
+        svc = client.get_proxy(IComputingService)
+        start = asyncio.get_running_loop().time()
+        with IpcCallOptions.push(IpcCallOptions(request_timeout=None)):
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(svc.Wait(10.0), timeout=5.0)
+        assert asyncio.get_running_loop().time() - start < 2.0

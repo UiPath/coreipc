@@ -100,6 +100,38 @@ public sealed class IpcCallOptionsTests
         finished.ShouldNotBe(call, "the call must still be in flight, i.e. unbounded");
     }
 
+    [Fact]
+    public async Task AmbientTimeout_StillBoundsTheCall_WhenFlowIsSuppressedOnANonDefaultContext()
+    {
+        await using var pair = await Pair.Create();
+
+        // A non-default context sends the call through Task.Run, which carries nothing while flow is suppressed.
+        Task<string> call;
+        var previous = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new NonDefaultContext());
+        try
+        {
+            using (IpcCallOptions.Push(new() { RequestTimeout = TimeSpan.FromMilliseconds(200) }))
+            {
+                var flow = ExecutionContext.SuppressFlow();
+                try
+                {
+                    call = pair.Proxy.Slow();
+                }
+                finally
+                {
+                    flow.Undo();
+                }
+            }
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previous);
+        }
+
+        await Should.ThrowAsync<TimeoutException>(() => call);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -113,6 +145,10 @@ public sealed class IpcCallOptionsTests
         }
 
         (await pair.Proxy.AskTheCallback(upload)).ShouldBe(TimeSpan.Zero);
+    }
+
+    private sealed class NonDefaultContext : SynchronizationContext
+    {
     }
 
     private sealed class Pair : IAsyncDisposable
