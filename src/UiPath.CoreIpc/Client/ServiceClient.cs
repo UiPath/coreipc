@@ -46,6 +46,8 @@ internal abstract class ServiceClient : IDisposable
         var defaultContext =
             (sc is null || sc.GetType() == typeof(SynchronizationContext)) &&
             TaskScheduler.Current == TaskScheduler.Default;
+        // Read before Task.Run, which doesn't carry the caller's ExecutionContext under SuppressFlow.
+        var ambientTimeout = IpcCallOptions.Current.RequestTimeout;
 
         return defaultContext ? Invoke() : Task.Run(Invoke);
 
@@ -54,6 +56,13 @@ internal abstract class ServiceClient : IDisposable
             CancellationToken cancellationToken = default;
             TimeSpan messageTimeout = default;
             TimeSpan clientTimeout = Config.RequestTimeout.OrInfinite();
+            // Ambient options sit between the client default and an explicit Message argument,
+            // which SerializeArguments below still lets win.
+            if (ambientTimeout != TimeSpan.Zero)
+            {
+                messageTimeout = ambientTimeout;
+                clientTimeout = ambientTimeout;
+            }
             Stream? uploadStream = null;
             var methodName = method.Name;
 

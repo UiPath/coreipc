@@ -6,7 +6,7 @@ import {
     TimeSpan,
 } from '../..';
 import { Address, Converter, Message, RpcMessage, ServiceId } from '..';
-import { IServiceProvider } from '.';
+import { AmbientCallOptions, IServiceProvider } from '.';
 import { TelemetryPropagationPolicy, TraceContextRuntime } from '../Telemetry';
 
 /* @internal */
@@ -54,8 +54,10 @@ export class RpcRequestFactory {
 
         ct = ct ?? CancellationToken.none;
 
+        const ambientTimeout = AmbientCallOptions.current().requestTimeout;
         const timeout =
             message?.RequestTimeout ??
+            (ambientTimeout?.isZero ? undefined : ambientTimeout) ??
             params.sp.configStore.getRequestTimeout(
                 params.address,
                 params.service,

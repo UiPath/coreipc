@@ -12,6 +12,7 @@ from uuid import UUID
 
 import pytest
 
+from uipath_ipc.call_options import IpcCallOptions
 from uipath_ipc.client import IpcConnection
 from uipath_ipc.errors import RemoteException
 from uipath_ipc.markers import ipc_cancellable
@@ -722,6 +723,32 @@ async def test_peer_cancellation_ignored_for_unmarked_method() -> None:
         assert json.loads(resp.data) == "done"
         assert impl.observed_cancel is False      # the handler never saw a cancel
         assert impl.completed is True             # ...and ran to completion
+    finally:
+        await conn.aclose()
+
+
+# --- call options ----------------------------------------------------------
+
+async def test_callback_does_not_see_the_call_options_of_the_scope_that_opened_the_connection() -> None:
+    seen: list[IpcCallOptions] = []
+
+    class _Recording(_DummyCallback):
+        async def EchoToClient(self, value: str) -> str:
+            seen.append(IpcCallOptions.current())
+            return value
+
+    with IpcCallOptions.push(IpcCallOptions(request_timeout=7)):
+        conn, reader, writer = _make_connection(_Recording())
+    try:
+        reader.feed_data(_request_frame(Request(
+            endpoint="IClientCallback",
+            method_name="EchoToClient",
+            parameters=['"hi"'],
+            id="1",
+        )))
+        await _wait_for_frames(writer, count=1)
+
+        assert seen == [IpcCallOptions()]
     finally:
         await conn.aclose()
 
