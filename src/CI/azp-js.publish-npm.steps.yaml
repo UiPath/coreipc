@@ -118,7 +118,7 @@ steps:
       echo "Deleted the stale draft release $old"
     done
 
-    release=$(github POST "$api/releases"-d "$(jq -nc --arg t "npm-v${VERSION}" --arg sha "$SHA" \
+    release=$(github POST "$api/releases" -d "$(jq -nc --arg t "npm-v${VERSION}" --arg sha "$SHA" \
       '{tag_name: $t, target_commitish: $sha, name: "npm \($t) (staging for cd-npm.yml, deleted once published)", draft: true}')")
     RELEASE_ID=$(jq -r .id <<<"$release")
     # Don't leave a stray draft behind if anything below fails.

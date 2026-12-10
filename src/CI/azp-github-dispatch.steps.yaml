@@ -26,7 +26,8 @@ steps:
     workflow_url="https://github.com/UiPath/coreipc/actions/workflows/${WORKFLOW_FILE}"
     ADO_RUN="${BUILD_ID}-${JOB_ATTEMPT}"
 
-    # github METHOD URL [curl args...]: prints the body, fails with GitHub's reply on a non-2xx.
+    # github METHOD URL [curl args...]: prints the body; on a non-2xx or a network
+    # error, prints GitHub's reply to stderr and returns 1.
     github() {
       local method=$1 url=$2; shift 2
       local resp code
@@ -35,41 +36,79 @@ steps:
         -H "Accept: application/vnd.github+json" \
         -H "Authorization: Bearer $GITHUB_DISPATCH_TOKEN" \
         -H "X-GitHub-Api-Version: 2022-11-28" \
-        "$@" "$url")
+        "$@" "$url") || code=${code:-000}
       if [ "${code:0:1}" != "2" ]; then
         echo "GitHub replied HTTP ${code} to ${method} ${url}: $(cat "$resp")" >&2
-        echo "##vso[task.logissue type=error]GitHub call failed (HTTP ${code}). If it is 401/403, GITHUB_DISPATCH_TOKEN in the 'github-dispatch' variable group was revoked or lacks Contents: read & write and Actions: read on UiPath/coreipc."
         return 1
       fi
       cat "$resp"
     }
+    hint="If it is 401/403, GITHUB_DISPATCH_TOKEN in the 'github-dispatch' variable group was revoked or lacks Contents: read & write and Actions: read on UiPath/coreipc."
 
     payload=$(jq -c --arg run "$ADO_RUN" '. + {ado_run: $run}' <<<"$PAYLOAD")
-    github POST "$api/dispatches" -d "$(jq -nc --arg e "$EVENT_TYPE" --argjson p "$payload" \
-      '{event_type: $e, client_payload: $p}')" >/dev/null
+    if ! github POST "$api/dispatches" -d "$(jq -nc --arg e "$EVENT_TYPE" --argjson p "$payload" \
+        '{event_type: $e, client_payload: $p}')" >/dev/null; then
+      echo "##vso[task.logissue type=error]repository_dispatch failed. ${hint}"
+      exit 1
+    fi
     echo "Dispatched ${EVENT_TYPE} (${payload}). Waiting for its run on ${workflow_url}"
 
     # Find the run by name (GitHub doesn't return its id), then wait for it to finish.
+    # A few failed calls in a row (a 5xx, a network blip) are retried; more than that
+    # (a revoked token, a missing permission) fail in about two minutes. A run that
+    # never shows up (workflow disabled, or missing on master) fails after 5 minutes.
     title="${EVENT_TYPE} ${ADO_RUN}"
-    deadline=$(( $(date +%s) + TIMEOUT_MINUTES * 60 ))
+    now=$(date +%s)
+    deadline=$(( now + TIMEOUT_MINUTES * 60 ))
+    find_deadline=$(( now + 5 * 60 ))
+    max_fails=5
+    fails=0
     run_id=""
     last=""
     while :; do
-      if [ "$(date +%s)" -ge "$deadline" ]; then
+      now=$(date +%s)
+      if [ "$now" -ge "$deadline" ]; then
         echo "##vso[task.logissue type=error]Gave up after ${TIMEOUT_MINUTES} min waiting for '${title}' (last state: ${last:-not started}). See ${workflow_url}"
         exit 1
       fi
-      if [ -z "$run_id" ]; then
-        run_id=$(github GET "$api/actions/workflows/${WORKFLOW_FILE}/runs?event=repository_dispatch&per_page=30" \
-          | jq -r --arg t "$title" '[.workflow_runs[] | select(.display_title == $t)][0].id // empty')
-        [ -z "$run_id" ] && { sleep 10; continue; }
-        echo "Run: https://github.com/UiPath/coreipc/actions/runs/${run_id}"
+      if [ -z "$run_id" ] && [ "$now" -ge "$find_deadline" ]; then
+        echo "##vso[task.logissue type=error]No run named '${title}' appeared within 5 min. Is ${WORKFLOW_FILE} on master and enabled? See ${workflow_url}"
+        exit 1
       fi
-      run=$(github GET "$api/actions/runs/${run_id}")
-      status=$(jq -r .status <<<"$run"); conclusion=$(jq -r '.conclusion // ""' <<<"$run")
+
+      if [ -z "$run_id" ]; then
+        url="$api/actions/workflows/${WORKFLOW_FILE}/runs?event=repository_dispatch&per_page=30"
+      else
+        url="$api/actions/runs/${run_id}"
+      fi
+      if ! body=$(github GET "$url"); then
+        fails=$(( fails + 1 ))
+        if [ "$fails" -ge "$max_fails" ]; then
+          echo "##vso[task.logissue type=error]GitHub failed ${fails} times in a row; giving up. ${hint}"
+          exit 1
+        fi
+        echo "##vso[task.logissue type=warning]GitHub call failed (${fails} of ${max_fails} in a row); retrying."
+        sleep 20
+        continue
+      fi
+      fails=0
+
+      if [ -z "$run_id" ]; then
+        run_id=$(jq -r --arg t "$title" '[.workflow_runs[] | select(.display_title == $t)][0].id // empty' <<<"$body")
+        if [ -z "$run_id" ]; then
+          sleep 10
+          continue
+        fi
+        echo "Run: https://github.com/UiPath/coreipc/actions/runs/${run_id}"
+        continue
+      fi
+
+      status=$(jq -r .status <<<"$body"); conclusion=$(jq -r '.conclusion // ""' <<<"$body")
       if [ "$status" != "$last" ]; then
         echo "$(date -u +%H:%M:%S) ${status}"
-        [ "$status" = "waiting" ] && echo "Waiting for an approval on GitHub: https://github.com/UiPath/coreipc/actions/runs/${run_id}"
+        if [ "$status" = "waiting" ]; then
+          echo "Waiting for an approval on GitHub: https://github.com/UiPath/coreipc/actions/runs/${run_id}"
+        fi
         last=$status
       fi
       if [ "$status" = "completed" ]; then
