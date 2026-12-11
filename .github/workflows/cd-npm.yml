@@ -1,18 +1,19 @@
 name: Publish @uipath/coreipc to GitHub Packages and npmjs
 
 # Publishes the npm packages the ADO CI build produced and tested:
-#   - GitHub Packages: @uipath/coreipc (Node) and @uipath/coreipc-web, every master
-#     build, prereleases included, with the job's own GITHUB_TOKEN.
+#   - GitHub Packages: @uipath/coreipc (Node), every master build, prereleases
+#     included, with the job's own GITHUB_TOKEN.
 #   - npmjs.org: @uipath/coreipc only, release versions only (exactly the csproj
 #     <Version>), with npm Trusted Publishing (OIDC). It is STAGED (`npm stage
 #     publish`): it goes live only once a maintainer approves it on npmjs.com with
-#     2FA. @uipath/coreipc-web isn't on npmjs, and a Trusted Publisher can only be
-#     set on a name that already exists.
+#     2FA.
+# @uipath/coreipc-web is no longer published: CI still builds and tests it, but
+# nobody uses it. Its old versions stay on GitHub Packages.
 # No PAT for either: from Azure Pipelines, GitHub Packages only accepts classic PATs,
 # which UiPath no longer allows, and npmjs only trusts GitHub Actions identities.
 #
 # ADO stays primary and nothing is rebuilt here. ADO's Publish_NPM stage attaches the
-# two tarballs from the CI build (dist-packages/*.tgz) to a DRAFT GitHub release, then
+# @uipath/coreipc tarball from the CI build (dist-packages/) to a DRAFT GitHub release, then
 # POSTs a repository_dispatch (publish-npm) with that release's id and the build's
 # commit, and waits for this run. `fetch` checks the commit is on master and the
 # tarballs match the csproj version; the publish jobs push those exact files. No
@@ -24,7 +25,7 @@ name: Publish @uipath/coreipc to GitHub Packages and npmjs
 #
 # Prereqs:
 #   - GitHub Packages: if the first run gets a 403, a package admin adds UiPath/coreipc
-#     with the Write role under Package settings → Manage Actions access, for both.
+#     with the Write role under Package settings → Manage Actions access.
 #   - npmjs: a Trusted Publisher on @uipath/coreipc for UiPath/coreipc, workflow
 #     cd-npm.yml, environment npm, ideally limited to staging only (then a plain
 #     `npm publish` from here is refused).
@@ -51,6 +52,9 @@ concurrency:
 env:
   NODE_VERSION: '20.20.2'   # same as azp-nodejs.yaml
   CSPROJ: src/UiPath.CoreIpc/UiPath.CoreIpc.csproj
+  # The packages this workflow publishes (as in @uipath/<name>). @uipath/coreipc-web
+  # was dropped: nobody uses it.
+  PACKAGES: coreipc
 
 jobs:
   fetch:
@@ -111,7 +115,7 @@ jobs:
           fi
           mkdir -p tarballs
           version=""
-          for pkg in coreipc coreipc-web; do
+          for pkg in $PACKAGES; do
             asset=$(jq -c --arg p "uipath-$pkg-" '[.assets[] | select(.name | startswith($p) and (ltrimstr($p) | test("^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?[.]tgz$")))]' <<<"$release")
             if [ "$(jq length <<<"$asset")" != "1" ]; then
               echo "::error::Expected exactly one uipath-$pkg-<version>.tgz on release $RELEASE_ID."; exit 1
@@ -126,7 +130,7 @@ jobs:
               echo "::error::$name contains $got_name@$got_version — refusing."; exit 1
             fi
             if [ -n "$version" ] && [ "$version" != "$got_version" ]; then
-              echo "::error::The Node and Web tarballs have different versions ($version, $got_version)."; exit 1
+              echo "::error::The tarballs have different versions ($version, $got_version)."; exit 1
             fi
             version=$got_version
           done
@@ -155,7 +159,7 @@ jobs:
             echo "::error::Tarball version '$VERSION' doesn't match the csproj <Version> '$base' at $SHA."; exit 1
           fi
           echo "stable=$stable" >> "$GITHUB_OUTPUT"
-          echo "Publishing @uipath/coreipc and @uipath/coreipc-web $VERSION from $SHA (release: $stable)"
+          echo "Publishing $PACKAGES $VERSION from $SHA (release: $stable)"
 
       - name: Hand the tarballs to the publish jobs
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
@@ -164,7 +168,7 @@ jobs:
           path: tarballs/*.tgz
 
   publish-github-packages:
-    name: Publish to GitHub Packages (Node + Web)
+    name: Publish to GitHub Packages
     needs: fetch
     runs-on: uipath-ubuntu-latest
     environment: github-packages
@@ -193,7 +197,7 @@ jobs:
           VERSION: ${{ needs.fetch.outputs.version }}
         run: |
           set -euo pipefail
-          for pkg in coreipc coreipc-web; do
+          for pkg in $PACKAGES; do
             if [ "$(npm view "@uipath/$pkg@$VERSION" version 2>/dev/null || true)" = "$VERSION" ]; then
               echo "@uipath/$pkg@$VERSION is already on GitHub Packages — skipping."
               continue
