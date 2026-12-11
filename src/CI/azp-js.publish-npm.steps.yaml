@@ -51,7 +51,7 @@ steps:
 # PyPI already is (cd.yml). The `PublishNPM` service connection is no longer used.
 # npmjs.org only trusts GitHub Actions identities anyway.
 #
-# How: the two tarballs the CI build packed and tested (dist-packages/*.tgz) go on a
+# How: the @uipath/coreipc tarball the CI build packed and tested (dist-packages/) goes on a
 # DRAFT GitHub release for the build's commit; then a `publish-npm` dispatch tells
 # GitHub Actions which release to publish. GitHub publishes those exact files and
 # deletes the draft. Only master builds are published (same rule as PyPI).
@@ -64,20 +64,14 @@ steps:
 - script: |
     set -euo pipefail
     root="$(System.DefaultWorkingDirectory)/unzipped"
+    # Only @uipath/coreipc (Node) is published. @uipath/coreipc-web is still built and
+    # tested by CI, but no longer published: nobody uses it.
     VERSION=$(jq -r .version "$root/dist/prepack/node/package.json")
-    WEB_VERSION=$(jq -r .version "$root/dist/prepack/web/package.json")
-    if [ "$VERSION" != "$WEB_VERSION" ]; then
-      echo "##vso[task.logissue type=error]Node package is ${VERSION} but Web package is ${WEB_VERSION}."
+    NODE_TGZ="$root/dist-packages/uipath-coreipc-${VERSION}.tgz"
+    if [ ! -f "$NODE_TGZ" ]; then
+      echo "##vso[task.logissue type=error]The CI artifact has no $(basename "$NODE_TGZ")."
       exit 1
     fi
-    NODE_TGZ="$root/dist-packages/uipath-coreipc-${VERSION}.tgz"
-    WEB_TGZ="$root/dist-packages/uipath-coreipc-web-${VERSION}.tgz"
-    for f in "$NODE_TGZ" "$WEB_TGZ"; do
-      if [ ! -f "$f" ]; then
-        echo "##vso[task.logissue type=error]The CI artifact has no $(basename "$f")."
-        exit 1
-      fi
-    done
 
     # The CI build's branch and commit (ADO REST).
     build=$(curl -sSf -H "Authorization: Bearer $SYSTEM_ACCESSTOKEN" \
@@ -126,11 +120,9 @@ steps:
     # Don't leave a stray draft behind if anything below fails.
     trap 'github DELETE "$api/releases/$RELEASE_ID" >/dev/null || true' ERR
 
-    for f in "$NODE_TGZ" "$WEB_TGZ"; do
-      github POST "https://uploads.github.com/repos/UiPath/coreipc/releases/${RELEASE_ID}/assets?name=$(basename "$f")" \
-        -H "Content-Type: application/gzip" --data-binary "@$f" >/dev/null
-      echo "Attached $(basename "$f") to draft release ${RELEASE_ID}"
-    done
+    github POST "https://uploads.github.com/repos/UiPath/coreipc/releases/${RELEASE_ID}/assets?name=$(basename "$NODE_TGZ")" \
+      -H "Content-Type: application/gzip" --data-binary "@$NODE_TGZ" >/dev/null
+    echo "Attached $(basename "$NODE_TGZ") to draft release ${RELEASE_ID}"
 
     trap - ERR
     # Tell the next step what to dispatch.

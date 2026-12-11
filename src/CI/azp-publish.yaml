@@ -32,7 +32,7 @@ parameters:
     default: true
 
   - name: publishNpm
-    displayName: 'Publish NPM (Node + Web) → GitHub Packages, + npmjs.org for releases (via GitHub Actions)'
+    displayName: 'Publish NPM (@uipath/coreipc) → GitHub Packages, + npmjs.org for releases (via GitHub Actions)'
     type: boolean
     default: true
 
@@ -124,7 +124,7 @@ stages:
       - group: github-dispatch          # supplies secret GITHUB_DISPATCH_TOKEN
     jobs:
     - deployment: Publish_NPM_Packages
-      displayName: '📦 Publish NPM (Node + Web) via GitHub Actions'
+      displayName: '📦 Publish NPM (@uipath/coreipc) via GitHub Actions'
       timeoutInMinutes: 90   # waits for the GitHub run (up to 80 min, approvals included)
       environment: 'NPM-Packages'
       pool:
