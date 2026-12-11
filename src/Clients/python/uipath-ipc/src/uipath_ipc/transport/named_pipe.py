@@ -5,7 +5,9 @@ Cross-platform:
     `create_pipe_connection` (client) / `start_serving_pipe` (server).
   - POSIX: a Unix Domain Socket at `$TMPDIR/CoreFxPipe_<name>` (fallback
     `/tmp`), matching .NET's `Path.Combine(Path.GetTempPath(), "CoreFxPipe_")`
-    — `GetTempPath()` honors `$TMPDIR`, which macOS always sets.
+    — `GetTempPath()` honors `$TMPDIR`, which macOS always sets. A rooted
+    name (starting with `/`) is the socket path itself, as in .NET and the
+    TypeScript client.
 """
 
 from __future__ import annotations
@@ -21,12 +23,26 @@ from ._retry import retry_connect
 from .base import ClientTransport, ConnectionHandler, ServerHandle, ServerTransport
 
 
+def _posix_pipe_path(pipe_name: str) -> str:
+    """The Unix socket path for ``pipe_name``, mapped as .NET maps it.
+
+    A rooted name (starting with ``/``) is used as is: .NET and the TypeScript
+    client do the same, so a peer that passes a full path finds this socket.
+    Any other name goes under ``$TMPDIR/CoreFxPipe_``.
+    """
+    if pipe_name.startswith("/"):
+        return pipe_name
+    return os.path.join(os.environ.get("TMPDIR") or "/tmp", f"CoreFxPipe_{pipe_name}")
+
+
 @dataclass(frozen=True, slots=True)
 class NamedPipeClientTransport(ClientTransport):
     """Client transport over a named pipe.
 
     Attributes:
         pipe_name: The bare pipe name (e.g. `"test"`), without any prefix.
+            On POSIX a rooted name (e.g. `"/tmp/robot.sock"`) is the socket
+            path itself.
         server_name: The remote machine name on Windows. Defaults to `"."`
             (the local machine). Ignored on POSIX.
     """
@@ -45,9 +61,7 @@ class NamedPipeClientTransport(ClientTransport):
 
     @property
     def _posix_address(self) -> str:
-        return os.path.join(
-            os.environ.get("TMPDIR") or "/tmp", f"CoreFxPipe_{self.pipe_name}"
-        )
+        return _posix_pipe_path(self.pipe_name)
 
     async def _connect_windows(
         self,
@@ -133,7 +147,8 @@ class NamedPipeServerTransport(ServerTransport):
 
     Attributes:
         pipe_name: The bare pipe name (no prefix), matching the name a
-            client passes to `NamedPipeClientTransport`.
+            client passes to `NamedPipeClientTransport`. On POSIX a rooted
+            name (e.g. `"/tmp/robot.sock"`) is the socket path itself.
     """
 
     pipe_name: str
@@ -144,9 +159,7 @@ class NamedPipeServerTransport(ServerTransport):
 
     @property
     def _posix_address(self) -> str:
-        return os.path.join(
-            os.environ.get("TMPDIR") or "/tmp", f"CoreFxPipe_{self.pipe_name}"
-        )
+        return _posix_pipe_path(self.pipe_name)
 
     async def serve(self, on_connection: ConnectionHandler) -> ServerHandle:
         if sys.platform == "win32":
