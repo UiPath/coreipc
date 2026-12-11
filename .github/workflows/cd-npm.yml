@@ -198,7 +198,7 @@ jobs:
               echo "@uipath/$pkg@$VERSION is already on GitHub Packages — skipping."
               continue
             fi
-            npm publish "tarballs/uipath-$pkg-$VERSION.tgz" --ignore-scripts
+            npm publish "./tarballs/uipath-$pkg-$VERSION.tgz" --ignore-scripts
           done
 
   publish-npmjs:
@@ -248,7 +248,7 @@ jobs:
             echo "@uipath/coreipc@$VERSION is already on npmjs — skipping."
             exit 0
           fi
-          npm stage publish "tarballs/uipath-coreipc-$VERSION.tgz" --access public --ignore-scripts
+          npm stage publish "./tarballs/uipath-coreipc-$VERSION.tgz" --access public --ignore-scripts
           echo "::notice::@uipath/coreipc@$VERSION is staged on npmjs. A maintainer approves it in npmjs.com's staged publishing queue (with 2FA) to make it live."
 
   # Only once everything is out, so a failed run can simply be re-run.
