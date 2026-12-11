@@ -39,8 +39,9 @@ steps:
     cleanDestinationFolder: true
 
 # ---------------------------------------------------------------------
-# GitHub Packages publishing happens in GitHub Actions (.github/workflows/cd-npm.yml),
-# with the job's own GITHUB_TOKEN. This stage hands it the CI build's tarballs.
+# npm publishing happens in GitHub Actions (.github/workflows/cd-npm.yml): GitHub
+# Packages with the job's own GITHUB_TOKEN, and npmjs.org (releases only) with npm
+# Trusted Publishing. This stage hands it the CI build's tarballs.
 # ---------------------------------------------------------------------
 # Why: from Azure Pipelines, GitHub Packages only accepts classic GitHub PATs,
 # which UiPath no longer allows. The `PublishNPM` service connection's PAT was
@@ -48,6 +49,7 @@ steps:
 # 2026-11-19: 403 "Your token's access was revoked"). DevOps' guidance
 # (#devops, 2026-12-07) is to publish from GitHub Actions instead, the same way
 # PyPI already is (cd.yml). The `PublishNPM` service connection is no longer used.
+# npmjs.org only trusts GitHub Actions identities anyway.
 #
 # How: the two tarballs the CI build packed and tested (dist-packages/*.tgz) go on a
 # DRAFT GitHub release for the build's commit; then a `publish-npm` dispatch tells
@@ -118,7 +120,7 @@ steps:
       echo "Deleted the stale draft release $old"
     done
 
-    release=$(github POST "$api/releases"-d "$(jq -nc --arg t "npm-v${VERSION}" --arg sha "$SHA" \
+    release=$(github POST "$api/releases" -d "$(jq -nc --arg t "npm-v${VERSION}" --arg sha "$SHA" \
       '{tag_name: $t, target_commitish: $sha, name: "npm \($t) (staging for cd-npm.yml, deleted once published)", draft: true}')")
     RELEASE_ID=$(jq -r .id <<<"$release")
     # Don't leave a stray draft behind if anything below fails.

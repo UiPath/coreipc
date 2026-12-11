@@ -5,7 +5,7 @@ name: Publish uipath-ipc to PyPI
 # with the released commit SHA, and this builds & publishes that commit. Only master
 # publishes (dispatch runs the default-branch file; the build refuses non-master
 # commits) and there is no workflow_dispatch, so it can't fire by accident. Prereqs:
-# a PyPI Trusted Publisher (UiPath/coreipc, workflow cd.yml, env pypi) + protected `pypi` env.
+# a PyPI Trusted Publisher (UiPath/coreipc, workflow cd.yml, env pypi). The `pypi` env can be given required reviewers in the repo settings.
 
 # ADO finds this run by its name and waits for it (src/CI/azp-github-dispatch.steps.yaml).
 run-name: publish-pypi ${{ github.event.client_payload.ado_run }}
@@ -148,7 +148,7 @@ jobs:
     name: Publish to PyPI (Trusted Publishing)
     needs: build
     runs-on: uipath-ubuntu-latest
-    environment: pypi          # MANDATORY protection (required reviewers + default-branch only)
+    environment: pypi          # the Trusted Publisher only accepts this environment
     permissions:
       contents: read
       id-token: write          # OIDC Trusted Publishing — no long-lived token

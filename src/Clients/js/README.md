@@ -11,10 +11,10 @@ The JavaScript API is provided as two NPM packages:
 
 | NPM Package | Target | Transports |
 | - | - | - |
-| [![npm](readme-assets/npm.png) `@uipath/coreipc`](https://github.com/UiPath/coreipc/packages/71523)     | Node.js (includes Electron) | Named Pipes, Web Sockets |
-| [![npm](readme-assets/npm.png) `@uipath/coreipc-web`](https://github.com/UiPath/coreipc/packages/71523) | Web (Angular, React)        | Web Sockets              |
+| [![npm](https://raw.githubusercontent.com/UiPath/coreipc/master/src/Clients/js/readme-assets/npm.png) `@uipath/coreipc`](https://github.com/UiPath/coreipc/packages/71523)     | Node.js (includes Electron) | Named Pipes, Web Sockets |
+| [![npm](https://raw.githubusercontent.com/UiPath/coreipc/master/src/Clients/js/readme-assets/npm.png) `@uipath/coreipc-web`](https://github.com/UiPath/coreipc/packages/71523) | Web (Angular, React)        | Web Sockets              |
 
-![diagram](readme-assets/diagram.png) |
+![diagram](https://raw.githubusercontent.com/UiPath/coreipc/master/src/Clients/js/readme-assets/diagram.png) |
 
 ## Getting started
 
