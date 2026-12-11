@@ -4,8 +4,10 @@ name: Publish @uipath/coreipc to GitHub Packages and npmjs
 #   - GitHub Packages: @uipath/coreipc (Node) and @uipath/coreipc-web, every master
 #     build, prereleases included, with the job's own GITHUB_TOKEN.
 #   - npmjs.org: @uipath/coreipc only, release versions only (exactly the csproj
-#     <Version>), with npm Trusted Publishing (OIDC). @uipath/coreipc-web isn't on
-#     npmjs, and a Trusted Publisher can only be set on a name that already exists.
+#     <Version>), with npm Trusted Publishing (OIDC). It is STAGED (`npm stage
+#     publish`): it goes live only once a maintainer approves it on npmjs.com with
+#     2FA. @uipath/coreipc-web isn't on npmjs, and a Trusted Publisher can only be
+#     set on a name that already exists.
 # No PAT for either: from Azure Pipelines, GitHub Packages only accepts classic PATs,
 # which UiPath no longer allows, and npmjs only trusts GitHub Actions identities.
 #
@@ -24,7 +26,8 @@ name: Publish @uipath/coreipc to GitHub Packages and npmjs
 #   - GitHub Packages: if the first run gets a 403, a package admin adds UiPath/coreipc
 #     with the Write role under Package settings → Manage Actions access, for both.
 #   - npmjs: a Trusted Publisher on @uipath/coreipc for UiPath/coreipc, workflow
-#     cd-npm.yml, environment npm.
+#     cd-npm.yml, environment npm, ideally limited to staging only (then a plain
+#     `npm publish` from here is refused).
 #   - The `github-packages` and `npm` environments can be given required reviewers in
 #     the repo settings; they are created without any on the first run.
 #
@@ -199,7 +202,7 @@ jobs:
           done
 
   publish-npmjs:
-    name: Publish to npmjs (Trusted Publishing, releases only)
+    name: Stage on npmjs (Trusted Publishing, releases only)
     needs: [fetch, publish-github-packages]
     if: needs.fetch.outputs.stable == 'true'
     runs-on: uipath-ubuntu-latest
@@ -214,24 +217,28 @@ jobs:
           name: npm-tarballs
           path: tarballs/
 
+      # Staged publishing needs Node >= 22.14.0 and npm >= 11.15.0 (Trusted Publishing
+      # alone needs npm >= 11.5.1). Nothing here runs package code, so the Node version
+      # used for the build doesn't matter.
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version: '22'
           registry-url: 'https://registry.npmjs.org'
           scope: '@uipath'
 
-      # Trusted Publishing needs npm >= 11.5.1; Node 20 ships npm 10.
-      - name: Upgrade npm for Trusted Publishing
+      - name: Upgrade npm for staged publishing
         run: |
           set -euo pipefail
-          npm install -g npm@^11.5.1
+          npm install -g npm@^11.15.0
           npm --version
 
       # No NODE_AUTH_TOKEN on purpose: npm trades the job's OIDC token for a short-lived
       # credential. The "already there?" check uses plain HTTPS, not `npm view`, because
       # setup-node wrote an auth placeholder for a token this job doesn't have.
-      - name: Publish @uipath/coreipc (skips if already published)
+      # Staging hands the release to a maintainer: it goes live only once they approve
+      # it on npmjs.com with 2FA. So green here means "staged", not "live".
+      - name: Stage @uipath/coreipc (skips if already published)
         env:
           VERSION: ${{ needs.fetch.outputs.version }}
         run: |
@@ -241,7 +248,8 @@ jobs:
             echo "@uipath/coreipc@$VERSION is already on npmjs — skipping."
             exit 0
           fi
-          npm publish "tarballs/uipath-coreipc-$VERSION.tgz" --access public --ignore-scripts
+          npm stage publish "tarballs/uipath-coreipc-$VERSION.tgz" --access public --ignore-scripts
+          echo "::notice::@uipath/coreipc@$VERSION is staged on npmjs. A maintainer approves it in npmjs.com's staged publishing queue (with 2FA) to make it live."
 
   # Only once everything is out, so a failed run can simply be re-run.
   cleanup:
