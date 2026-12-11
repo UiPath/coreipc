@@ -1,23 +1,34 @@
-name: Publish @uipath/coreipc to GitHub Packages
+name: Publish @uipath/coreipc to GitHub Packages and npmjs
 
-# Publishes the npm packages (@uipath/coreipc for Node, @uipath/coreipc-web) to
-# GitHub Packages with the job's own GITHUB_TOKEN — no PAT. From Azure Pipelines,
-# GitHub Packages only accepts classic PATs, which UiPath no longer allows.
+# Publishes the npm packages the ADO CI build produced and tested:
+#   - GitHub Packages: @uipath/coreipc (Node) and @uipath/coreipc-web, every master
+#     build, prereleases included, with the job's own GITHUB_TOKEN.
+#   - npmjs.org: @uipath/coreipc only, release versions only (exactly the csproj
+#     <Version>), with npm Trusted Publishing (OIDC). @uipath/coreipc-web isn't on
+#     npmjs, and a Trusted Publisher can only be set on a name that already exists.
+# No PAT for either: from Azure Pipelines, GitHub Packages only accepts classic PATs,
+# which UiPath no longer allows, and npmjs only trusts GitHub Actions identities.
 #
-# ADO stays primary and nothing is rebuilt here. ADO's Publish_NPM stage attaches
-# the two tarballs the CI build produced and tested (dist-packages/*.tgz) to a
-# DRAFT GitHub release, then POSTs a repository_dispatch (publish-npm) with that
-# release's id and the build's commit. This job checks the commit is on master,
-# publishes those exact tarballs and deletes the draft. No `npm ci`, no package
-# scripts: no third-party code runs next to the `packages: write` token.
+# ADO stays primary and nothing is rebuilt here. ADO's Publish_NPM stage attaches the
+# two tarballs from the CI build (dist-packages/*.tgz) to a DRAFT GitHub release, then
+# POSTs a repository_dispatch (publish-npm) with that release's id and the build's
+# commit, and waits for this run. `fetch` checks the commit is on master and the
+# tarballs match the csproj version; the publish jobs push those exact files. No
+# `npm ci`, no package scripts: no third-party code runs next to a publish credential.
 #
-# Safe to re-run: a package whose version is already published is skipped, and the
-# draft is only deleted once both packages are out. There is no workflow_dispatch,
-# so it can't fire by accident. Same pattern as cd.yml (PyPI).
+# Safe to re-run: a version already on a registry is skipped, and the draft is only
+# deleted once everything is out. There is no workflow_dispatch, so it can't fire by
+# accident. Same pattern as cd.yml (PyPI).
 #
-# Prereqs: if the first run gets a 403, a package admin adds UiPath/coreipc with the
-# Write role under Package settings → Manage Actions access, for both packages.
-# The `npm` environment can be given required reviewers in the repo settings.
+# Prereqs:
+#   - GitHub Packages: if the first run gets a 403, a package admin adds UiPath/coreipc
+#     with the Write role under Package settings → Manage Actions access, for both.
+#   - npmjs: a Trusted Publisher on @uipath/coreipc for UiPath/coreipc, workflow
+#     cd-npm.yml, environment npm.
+#   - The `github-packages` and `npm` environments can be given required reviewers in
+#     the repo settings; they are created without any on the first run.
+#
+# Based on Luca Răchițeanu's #157.
 
 # ADO finds this run by its name and waits for it (src/CI/azp-github-dispatch.steps.yaml).
 run-name: publish-npm ${{ github.event.client_payload.ado_run }}
@@ -34,17 +45,22 @@ concurrency:
   group: publish-npm-uipath-coreipc
   cancel-in-progress: false
 
+env:
+  NODE_VERSION: '20.20.2'   # same as azp-nodejs.yaml
+  CSPROJ: src/UiPath.CoreIpc/UiPath.CoreIpc.csproj
+
 jobs:
-  publish:
-    name: Publish CI tarballs (Node + Web)
+  fetch:
+    name: Fetch and check the CI tarballs
     runs-on: uipath-ubuntu-latest
-    environment: npm
     permissions:
-      contents: write         # see and delete the draft release
-      packages: write         # npm publish to GitHub Packages
+      contents: write         # only users with push access can see a draft release
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       REPO: ${{ github.repository }}
+    outputs:
+      version: ${{ steps.tarballs.outputs.version }}
+      stable: ${{ steps.csproj.outputs.stable }}
     steps:
       # Untrusted input (client_payload) is read via env, never inlined into a
       # run: script, and validated: a 40-char hex commit and a numeric release id.
@@ -64,7 +80,8 @@ jobs:
           echo "sha=$DISPATCH_SHA" >> "$GITHUB_OUTPUT"
           echo "release_id=$DISPATCH_RELEASE_ID" >> "$GITHUB_OUTPUT"
 
-      # Only master-merged code becomes an official package (same rule as cd.yml).
+      # Only master-merged code becomes an official package (same rule as cd.yml). The
+      # repo is public, so fork PR heads are fetchable by SHA; this keeps them out.
       # compare master...SHA is "behind" or "identical" exactly when SHA is in master.
       - name: Refuse commits that are not on master
         env:
@@ -111,31 +128,135 @@ jobs:
             version=$got_version
           done
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "Publishing @uipath/coreipc and @uipath/coreipc-web $version from $SHA"
 
+      # The version must be the csproj <Version> at that commit (a release) or that plus
+      # ADO's build-number suffix (a prerelease, e.g. 3.0.0-20261210-01). Anything else
+      # means the tarballs and the commit disagree.
+      - name: Check the version against the csproj at that commit
+        id: csproj
+        env:
+          SHA: ${{ steps.payload.outputs.sha }}
+          VERSION: ${{ steps.tarballs.outputs.version }}
+        run: |
+          set -euo pipefail
+          base=$(gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/$CSPROJ?ref=$SHA" \
+            | grep -oPm1 '(?<=<Version>)[^<]+' | tr -d '[:space:]')
+          if [ -z "$base" ]; then
+            echo "::error::No <Version> in $CSPROJ at $SHA."; exit 1
+          fi
+          if [ "$VERSION" = "$base" ]; then
+            stable=true
+          elif [ "${VERSION#"$base"-}" != "$VERSION" ]; then
+            stable=false
+          else
+            echo "::error::Tarball version '$VERSION' doesn't match the csproj <Version> '$base' at $SHA."; exit 1
+          fi
+          echo "stable=$stable" >> "$GITHUB_OUTPUT"
+          echo "Publishing @uipath/coreipc and @uipath/coreipc-web $VERSION from $SHA (release: $stable)"
+
+      - name: Hand the tarballs to the publish jobs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: npm-tarballs
+          path: tarballs/*.tgz
+
+  publish-github-packages:
+    name: Publish to GitHub Packages (Node + Web)
+    needs: fetch
+    runs-on: uipath-ubuntu-latest
+    environment: github-packages
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Retrieve the tarballs
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: npm-tarballs
+          path: tarballs/
+
+      # registry-url + scope write an .npmrc that sends @uipath/* to GitHub Packages
+      # with NODE_AUTH_TOKEN.
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
-          node-version: '20.20.2'   # same as azp-nodejs.yaml
+          node-version: ${{ env.NODE_VERSION }}
           registry-url: 'https://npm.pkg.github.com'
           scope: '@uipath'
 
-      - name: Publish to GitHub Packages (skips what is already published)
+      - name: Publish (skips what is already published)
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ steps.tarballs.outputs.version }}
+          VERSION: ${{ needs.fetch.outputs.version }}
         run: |
           set -euo pipefail
           for pkg in coreipc coreipc-web; do
             if [ "$(npm view "@uipath/$pkg@$VERSION" version 2>/dev/null || true)" = "$VERSION" ]; then
-              echo "@uipath/$pkg@$VERSION is already published — skipping."
+              echo "@uipath/$pkg@$VERSION is already on GitHub Packages — skipping."
               continue
             fi
             npm publish "tarballs/uipath-$pkg-$VERSION.tgz" --ignore-scripts
           done
 
-      # Only after both packages are out, so a failed run can simply be re-run.
+  publish-npmjs:
+    name: Publish to npmjs (Trusted Publishing, releases only)
+    needs: [fetch, publish-github-packages]
+    if: needs.fetch.outputs.stable == 'true'
+    runs-on: uipath-ubuntu-latest
+    environment: npm          # the npmjs Trusted Publisher only accepts this environment
+    permissions:
+      contents: read
+      id-token: write         # OIDC Trusted Publishing — no token
+    steps:
+      - name: Retrieve the tarballs
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: npm-tarballs
+          path: tarballs/
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          registry-url: 'https://registry.npmjs.org'
+          scope: '@uipath'
+
+      # Trusted Publishing needs npm >= 11.5.1; Node 20 ships npm 10.
+      - name: Upgrade npm for Trusted Publishing
+        run: |
+          set -euo pipefail
+          npm install -g npm@^11.5.1
+          npm --version
+
+      # No NODE_AUTH_TOKEN on purpose: npm trades the job's OIDC token for a short-lived
+      # credential. The "already there?" check uses plain HTTPS, not `npm view`, because
+      # setup-node wrote an auth placeholder for a token this job doesn't have.
+      - name: Publish @uipath/coreipc (skips if already published)
+        env:
+          VERSION: ${{ needs.fetch.outputs.version }}
+        run: |
+          set -euo pipefail
+          code=$(curl -sS -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/@uipath%2Fcoreipc/$VERSION")
+          if [ "$code" = "200" ]; then
+            echo "@uipath/coreipc@$VERSION is already on npmjs — skipping."
+            exit 0
+          fi
+          npm publish "tarballs/uipath-coreipc-$VERSION.tgz" --access public --ignore-scripts
+
+  # Only once everything is out, so a failed run can simply be re-run.
+  cleanup:
+    name: Delete the draft release
+    needs: [fetch, publish-github-packages, publish-npmjs]
+    if: ${{ !failure() && !cancelled() }}
+    runs-on: uipath-ubuntu-latest
+    permissions:
+      contents: write
+    steps:
       - name: Delete the draft release
         env:
-          RELEASE_ID: ${{ steps.payload.outputs.release_id }}
-        run: gh api -X DELETE "repos/$REPO/releases/$RELEASE_ID"
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ github.event.client_payload.release_id }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$RELEASE_ID" | grep -Eq '^[0-9]+$'; then exit 1; fi
+          gh api -X DELETE "repos/${{ github.repository }}/releases/$RELEASE_ID"
